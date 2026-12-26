@@ -1,12 +1,36 @@
 (()=>{
+if(!studyFrameAllowed)return;
 // Standalone question links reuse one path for different sets of questions.
-const standalone=(page=location)=>/^\/ti\/view\/questions\/solution\/?$/.test(page.pathname);
+const standalone=(page=location)=>studyQuestionPath(page.pathname);
 const isSolutionPage=()=>location.pathname.startsWith('/ti/exam/solution/')||standalone();
-const solutionKey=(page=location)=>standalone(page)?page.pathname+'?'+(new URLSearchParams(page.search).get('questionIds')||''):page.pathname;
+// After a same-document navigation Chrome may still report the exercise URL
+// to the worker. Reply only from the isolated script on a live solution page.
+chrome.runtime.onMessage.addListener((m,s,reply)=>{
+ if(s.id===chrome.runtime.id&&m?.action==='studySolutionURL')reply(isSolutionPage()?location.href:null);
+});
+// Search uses an opaque key and a single questionId. Share the regular
+// question cache by ID without saving the opaque URL as a navigation link.
+function solutionKey(page=location){
+ if(!standalone(page))return page.pathname;
+ const params=new URLSearchParams(page.search);
+ if(page.pathname.startsWith('/ti/view/questions/key/')){
+  const ids=params.getAll('questionId');
+  if(ids.length===1&&/^\d{1,20}$/.test(ids[0]))return '/ti/view/questions/solution?'+ids[0];
+  return page.pathname;
+ }
+ return page.pathname+'?'+(params.get('questionIds')||'');
+}
 const mounted=new Map(),stemSel='.question-choice-container > app-format-html';
 const stable=x=>x?.textContent?.trim()||'';
 const txt=x=>x?.innerText?.trim()||'';
+const modelBadgeCSS=`.modelName{display:inline-block;vertical-align:middle;max-width:min(100%,30ch);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 7px;border:1px solid #beddd8;border-radius:6px;background:#f6fffc;color:#37645f;font:12px/18px 'Segoe UI','Microsoft YaHei',sans-serif}
+.timeline .modelName{max-width:min(30%,26ch)}
+.modelSource{display:inline-flex;align-items:center;vertical-align:middle;min-width:0;max-width:100%;background:#fff;border:1px solid #b9dfd5;color:#215b55;border-radius:7px;overflow:hidden;font:12px/21px 'Segoe UI','Microsoft YaHei',sans-serif}
+.modelSource .modelRole{flex:none;padding:0 7px;background:#d9f2eb;color:#10655a;font-weight:600}
+.modelSource .modelName{max-width:36ch;min-width:0;color:inherit;background:none;border:0;padding:0 8px;line-height:21px}
+`;
 const design=`
+${modelBadgeCSS}
 .sources{display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;margin-top:5px;color:#496861;font-size:12px}.sources a{color:#116699;text-decoration:underline;overflow-wrap:anywhere}
 
 .batchBox{margin:0 0 14px;padding:12px 14px 10px;background:#f6faf9;border:1px solid #d8e7e2;border-radius:12px;container-type:inline-size}
@@ -19,8 +43,13 @@ const design=`
 .batchBox label.complete input:checked{appearance:none;width:13px;height:13px;flex:none;border:0;border-radius:3px;background:#277963;display:grid;place-items:center;opacity:1}
 .batchBox label.complete input:checked::before{content:'';width:4px;height:7px;border:solid white;border-width:0 2px 2px 0;transform:translateY(-1px) rotate(45deg)}
 .batchBox label.complete span{color:#277263}.batchBox label span{font-variant-numeric:tabular-nums}
-.batchBox .actions{margin-top:10px;padding-top:9px;border-top:1px solid #dfeae6;display:grid;align-items:center;grid-template-columns:60px minmax(0,1fr) auto;gap:8px 14px}
-.batchBox .all{padding:4px 0;background:transparent;color:#176858;white-space:nowrap;text-align:left}
+.batchBox .actions{margin-top:10px;padding-top:9px;border-top:1px solid #dfeae6;display:grid;align-items:center;grid-template-columns:auto minmax(0,1fr) auto;gap:8px 14px}
+.batchBox .filters{grid-area:1/1;display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}
+.batchBox .filters label,.batchBox .all{display:inline-flex;align-items:center;justify-content:center;height:34px;line-height:20px;white-space:nowrap}
+.batchBox .filters label{padding:0 9px;gap:6px;color:#98500c;background:#fff8ee;border:1px solid #efd1a4}
+.batchBox .filters input{accent-color:#b65a08}
+.batchBox .filters label:has(:checked){background:#ffebcf;color:#884007;border-color:#e49b45;font-weight:600}
+.batchBox .all{padding:0;background:transparent;color:#176858}
 .batchBox small,.batchBox .progress{grid-column:2;grid-row:1;overflow-wrap:anywhere}.batchBox small:empty{display:none}
 .batchBox .go:before{content:none}.batchBox button:disabled{cursor:default}
 .batchBox .go{grid-column:3;grid-row:1;display:inline-flex;justify-content:center;align-items:center;gap:8px;width:140px;max-width:100%;height:34px;white-space:nowrap;padding:4px 8px;border-radius:9px;transition:background .16s,box-shadow .16s}
@@ -28,6 +57,9 @@ const design=`
 @keyframes batchPulse{50%{opacity:.45;transform:scale(.84)}}@media(prefers-reduced-motion:reduce){.batchBox .go.running:before{animation:none}}
 .batchBox .progress{display:flex;flex:1;align-items:center;gap:10px;min-width:0;font:500 13px/1.5 'Segoe UI',sans-serif;font-variant-numeric:tabular-nums;color:#24655b}
 .batchBox .progress time{font:inherit;color:#526e68;white-space:nowrap;min-width:5.6em;text-align:right}
+.batchBox .progress{flex-wrap:wrap;row-gap:2px}
+.batchBox .batchUsage{flex-basis:100%;font-size:12px;color:#526e68}
+.batchBox .batchUsage:empty{display:none}
 .batchBox .track{flex:1;height:6px;background:#d9e9e5;border-radius:6px;overflow:hidden}.batchBox .fill{height:100%;background:linear-gradient(90deg,#329c87,#217e89);transform-origin:left;transition:transform .22s ease-out}
 @container (max-width:425px){
  .batchBox .actions{grid-template-columns:1fr auto}.batchBox .go{grid-column:2}
@@ -51,10 +83,22 @@ nav{display:flex;flex-direction:column;max-height:76vh;gap:7px}nav>button{font-s
 .chart button[aria-current]{border:1px solid #146b93}
 .chart button:focus-visible{outline:1px solid #226a9a;outline-offset:-2px}
 .chart button.slow::before{content:'';position:absolute;left:2px;top:2px;width:10px;height:10px;box-sizing:border-box;border:1px solid currentColor;border-radius:50%;color:#be650d;background:linear-gradient(currentColor,currentColor) 50% 25%/1px 3px no-repeat,linear-gradient(currentColor,currentColor) 70% 50%/3px 1px no-repeat #fff5e1;pointer-events:none}
-.panel{position:fixed;top:16vh;right:var(--tools-offset,51px);width:min(540px,calc(100vw - var(--tools-offset,51px) - 10px));max-height:77vh;overflow:auto;overscroll-behavior:contain;padding:14px;scrollbar-width:thin;overflow-wrap:anywhere}
-.panel>header .batchModel{min-width:0;max-width:calc(100% - 115px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 7px;border:1px solid #beddd8;border-radius:6px;background:#f6fffc;color:#37645f;font:12px/18px 'Segoe UI','Microsoft YaHei',sans-serif}
-.panel>header .close{margin-left:auto}
-.panel>header{touch-action:none;cursor:move;user-select:none}
+.panel{position:fixed;top:16vh;right:var(--tools-offset,51px);width:540px;max-width:calc(100vw - var(--tools-offset,51px) - 8px);max-height:var(--limit,77vh);padding:12px 14px 16px;overflow-wrap:anywhere;display:flex;flex-direction:column}
+.panel>:is(.batchBox,.review,.cacheList,.modelList){overflow:auto;min-height:0;overscroll-behavior:contain;scrollbar-width:thin}
+.panel>header .batchModel{min-width:0;max-width:calc(100% - 125px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 7px;border:1px solid #beddd8;border-radius:6px;background:#f6fffc;color:#37645f;font:12px/18px 'Segoe UI','Microsoft YaHei',sans-serif}
+.panel>header .panelReset{margin-left:auto;display:inline-grid;place-items:center;width:28px;height:28px;padding:0;background:transparent;color:#58727c;border-radius:7px}
+.panel>header .panelReset:hover{background:#eaf5f3;color:#00695e}
+.panel>header .panelReset+button.close{margin-left:0}
+.panel>header{touch-action:none;cursor:move;user-select:none;flex:none}
+.panel>header:before{content:'';width:8px;height:14px;background:radial-gradient(circle,#839da3 1.1px,transparent 1.4px) 0 0/4px 5px}
+.panel .grip{position:absolute;touch-action:none;user-select:none;z-index:2}
+.grip:is(.n,.s){left:12px;right:12px;height:10px;cursor:ns-resize}
+.grip:is(.e,.w){top:12px;bottom:12px;width:10px;cursor:ew-resize}
+.grip:is(.ne,.sw,.nw,.se){width:19px;height:19px}
+.grip:is(.ne,.sw){cursor:nesw-resize}.grip:is(.nw,.se){cursor:nwse-resize}
+.grip:is(.n,.nw,.ne){top:-5px}.grip:is(.s,.sw,.se){bottom:-5px}
+.grip:is(.w,.sw,.nw){left:-5px}.grip:is(.e,.se,.ne){right:-5px}
+.grip.se:after{content:'';position:absolute;inset:0 8px 8px 0;background:linear-gradient(135deg,transparent 40%,#8da7ab 41% 50%,transparent 51% 64%,#8da7ab 65% 74%,transparent 75%)}
 nav>.compact{display:grid;place-items:center;flex:none;height:24px;padding:0;border-radius:7px;background:#edf4f5;color:#28675f}
 nav>.compact::before{content:'';width:6px;height:6px;box-sizing:content-box;border:solid currentColor;border-width:0 1.6px 1.6px 0;transform:translateX(2px) rotate(135deg)}
 nav>.compact:hover{background:#d6ebe6;color:#12574f}
@@ -63,7 +107,7 @@ nav[data-small]>:not(.compact){display:none}
 .panel>header,.summary header{display:flex;align-items:center;gap:7px;flex-wrap:wrap}.panel>header{justify-content:space-between;margin-bottom:10px}.close{background:#edf3f5;color:#38505b;padding:1px 9px;font-size:19px}
 
 .batchBox{margin:0}.panel:has(.batchBox[hidden]):not(:has(.review,.cacheList,.modelList)){display:none}
-.panel:has(.modelList){width:min(350px,calc(100vw - var(--tools-offset,51px) - 10px))}
+.panel:has(.modelList){width:350px}
 .kit .modelToggle{--accent:#6955a1}
 .modelList .modelRow{display:grid;width:100%;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;align-items:center;text-align:left;background:white;color:#26424b;padding:9px 10px;border:1px solid #dfebee;margin:6px 0}
 .modelRow span,.modelRow small{grid-column:1;overflow-wrap:anywhere}.modelRow span{font-weight:600}
@@ -71,7 +115,7 @@ nav[data-small]>:not(.compact){display:none}
 .modelList .modelRow[aria-pressed=true],.modelList .modelRow:hover:enabled{background:#edf9f6;border-color:#9ad0c3}
 .modelList .modelRow[aria-pressed=true]{opacity:1;cursor:default}
 .modelList .manageModels{margin-top:6px;background:#e8f5f1;color:#10695b;font-size:13px}
-.panel:has(.cacheList){width:min(430px,calc(100vw - var(--tools-offset,51px) - 10px))}
+.panel:has(.cacheList){width:430px}
 ${studyCache.css}
 .cacheList>small{display:block;color:#607881;font:400 12px/1.7 'Microsoft YaHei',sans-serif}
 .refreshNotice{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:flex;align-items:center;gap:10px;width:max-content;max-width:calc(100vw - 28px);padding:10px 14px;pointer-events:auto;background:white;border:1px solid #b6d7d5;box-shadow:0 4px 22px #133a4929;border-radius:12px;font-size:13px}
@@ -109,7 +153,7 @@ nav[data-small][data-edge]>.compact{height:42px}
  .batchToggle.running::after{transition:transform .2s ease-out}
 }
 .category{position:sticky;top:0;z-index:1;padding:6px 0 4px;background:white;font-size:12px;font-weight:600;line-height:16px;text-align:center;text-wrap:balance;color:#2c485f}
-.panel:has(.review){width:min(1020px,calc(100vw - 72px));top:7vh;max-height:86vh}.panel:has(.review)>header{position:sticky;top:-14px;padding:10px 0;background:white;z-index:1}
+.panel:has(.review){width:min(1020px,calc(100vw - 72px));top:7vh;--limit:86vh}
 
 .review{container-type:inline-size;color:#294642;font:13px/1.5 'Segoe UI','Microsoft YaHei',sans-serif;font-variant-numeric:tabular-nums;padding:0 5px 4px}
 .totals,.counts,.counts>div,.siteRate,.major header,.times{display:flex;align-items:center}
@@ -117,10 +161,19 @@ nav[data-small][data-edge]>.compact{height:42px}
 .siteRate,.counts>div{gap:8px;white-space:nowrap}.siteRate strong{font-size:21px;letter-spacing:-.03em;color:#11695f}
 .counts{flex:1;justify-content:space-between;gap:6px 14px;flex-wrap:wrap;border-left:1px solid #d3e2df;padding-left:18px}
 .counts b{font-size:16px}.passed{color:#126857}.late{color:#a15e0b}.wrong{color:#af4842}.blank,.overview small{color:#63737d}
-.levels{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr));gap:12px 28px;padding:15px 4px}
+.levels{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr));gap:8px 20px;padding:10px 0}
 .level{display:grid;grid-template-columns:auto 1fr auto;gap:6px 9px;align-items:center;color:#60716f;--tone:#687782}
 .level[data-level="简单"]{--tone:#147663}.level[data-level="中等"]{--tone:#976214}.level[data-level="较难"]{--tone:#ad4545}
 .level b,.level strong{color:var(--tone)}.level i{display:block;grid-column:1/-1;height:4px;border-radius:4px;background:#edf1f1}.level i i{background:var(--tone)}
+.level{min-width:0;padding:5px 4px;background:transparent;text-align:left}
+.level b{display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
+.level b:after{content:'';width:6px;height:6px;border-right:1.5px solid;border-bottom:1.5px solid;transform:translateY(-2px) rotate(45deg)}
+.level[aria-expanded=true] b:after{transform:translateY(1px) rotate(225deg)}
+.level:is(:hover,[aria-expanded=true]){background:color-mix(in srgb,var(--tone) 7%,white)}
+.level:focus-visible{outline:2px solid var(--tone)}
+.difficultyList{margin:0 0 16px;padding:11px 13px 13px;border:1px solid #d7e5ea;border-radius:10px;background:#f3f7fa}
+.difficultyList header{display:flex;align-items:center;gap:9px;margin-bottom:9px;color:#36576a}
+.difficultyList b{font-size:14px}.difficultyList small{font-size:12px}
 .major{border-top:1px solid #e4eceb;padding:13px 3px 14px}.major:last-child{padding-bottom:2px}
 .major header{flex-wrap:wrap;gap:4px 14px;margin-bottom:9px}.major b{font-size:15px}.major strong{font-weight:500;color:#42695f}
 .times{margin-left:auto;color:#61716f;gap:5px 16px;flex-wrap:wrap;font-size:12px}.times span{white-space:nowrap}
@@ -164,20 +217,10 @@ const inlineCSS=`
 .demoBar{gap:4px 8px;flex:1;min-width:min(100%,152px)}
 .demoTools{display:inline-flex;align-items:center;flex-wrap:wrap;max-width:100%;border:1px solid #dfdef2;border-radius:8px;background:#f6f5fe}
 .demoBar button{font:12px/20px 'Microsoft YaHei',sans-serif;font-variant-numeric:tabular-nums;color:#57518b;background:transparent;white-space:nowrap;padding:3px 8px;border-radius:7px}
-.demoBar button:hover:enabled,.demoBar .promptToggle[aria-expanded=true]{background:#e9e7fb;color:#463b91}
+.demoBar button:hover:enabled{background:#e9e7fb;color:#463b91}
 .demoBar .demo:not(.wait):before{content:'▶';font-size:9px;margin-right:5px}
 .demoTools button+button{position:relative}
 .demoTools button+button:before{content:'';position:absolute;left:0;top:6px;bottom:6px;border-left:1px solid #d8d5ed}
-.promptToggle:after{content:'';display:inline-block;width:5px;height:5px;border:solid currentColor;border-width:0 1px 1px 0;transform:rotate(45deg);vertical-align:3px;margin-left:7px}
-.promptToggle[aria-expanded=true]:after{transform:rotate(225deg);vertical-align:0}
-.promptBox{margin-top:9px;border-top:1px solid #e2e2ef;padding:9px 2px 2px}
-.promptBox label{display:block;font-weight:600;font-size:13px;color:#50478c}
-.promptBox textarea{display:block;width:100%;min-width:0;margin:6px 0;border-color:#c9cbe7;background:white;font-size:13px;resize:vertical}
-.promptBox textarea:focus{outline-color:#746aba}
-.promptActions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:6px}
-.promptActions button{font-size:12px;color:#514797;background:#ebeafa;padding:4px 10px;border-radius:7px}
-.promptActions .savePrompt{background:#5b51a6;color:white}.promptActions button:disabled{cursor:default;opacity:.5}
-.promptActions output{flex:1;min-width:min(100%,120px);font-size:12px}
 .demoBar .status{font-size:12px;color:#627b79}
 .demoBar .err{flex-basis:100%;min-width:0;font-size:13px;overflow-wrap:anywhere}
 .timeline{container-type:inline-size}
@@ -261,11 +304,7 @@ const inlineCSS=`
 .summary .match{padding:1px 7px;border-radius:6px;white-space:nowrap;font:12px/18px 'Microsoft YaHei',sans-serif;color:#164792;background:#dceaff;font-weight:600;box-shadow:inset 0 0 0 1px #aac9f5}
 .summary .match:is(.diff,.unknown){box-shadow:none}.summary .match.diff{color:#924510;background:#ffebd0}.summary .match.unknown{color:#54646c;background:#e8eef1}
 .summary .difference{margin-top:9px;padding:6px 10px;border-left:2px solid #db9441;background:#fffbf3;color:#714722;font-size:13px;border-radius:0 6px 6px 0}
-.modelName{display:inline-block;vertical-align:middle;max-width:min(100%,30ch);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 7px;border:1px solid #beddd8;border-radius:6px;background:#f6fffc;color:#37645f;font:12px/18px 'Segoe UI','Microsoft YaHei',sans-serif}
-.timeline .modelName{max-width:min(30%,26ch)}
-.modelSource{display:inline-flex;align-items:center;vertical-align:middle;min-width:0;max-width:100%;background:#fff;border:1px solid #b9dfd5;color:#215b55;border-radius:7px;overflow:hidden;font:12px/21px 'Segoe UI','Microsoft YaHei',sans-serif}
-.modelSource .modelRole{flex:none;padding:0 7px;background:#d9f2eb;color:#10655a;font-weight:600}
-.modelSource .modelName{max-width:36ch;min-width:0;color:inherit;background:none;border:0;padding:0 8px;line-height:21px}
+${modelBadgeCSS}
 .demoCard .modelSource{border-color:#d0d0ee;color:#403d76}
 .demoCard .modelRole{background:#e5e4fc;color:#54499f}
 .summary strong,article strong,.review summary b{color:#086876}
@@ -273,7 +312,10 @@ article{background:#f4f9f9;border-color:#d4e6e6}textarea{background:#ffffffbf;bo
 .reason,.marginNote{padding:5px 10px;border-radius:2px 8px 8px 2px;border-left:2px solid #64b6ba;background:linear-gradient(100deg,#e4f6f5bb,#edf4fc75);color:#314e5e}
 .reason b,.marginNote b{color:#086d79}.brief:not(:empty){padding:6px 10px}.marginNote:hover{background:#d9f3f2}
 
+:host(fenbi-study-pager){display:block;text-align:center;padding:14px 0 24px}button.nextModule{padding:8px 18px;color:#096d65;background:#edf7f5;border:1px solid #c6e4dd;font-size:14px}
 :host(fenbi-study-note),:host(fenbi-study-panel){display:block;width:100%}
+/* Keep measured space and live controls when an answer scrolls off screen. */
+:host(fenbi-study-note)>.summary,:host(fenbi-study-note)>.reason,:host(fenbi-study-panel)>article{content-visibility:auto;contain-intrinsic-block-size:auto 0px}
 `;
 const inlineStyle=new CSSStyleSheet();inlineStyle.replaceSync(inlineCSS);
 let mathModule;
@@ -286,7 +328,7 @@ async function updateProfiles(value){
   if(!webPrefs.has(id)){const enabled=await studyWeb.get(id);if(!webPrefs.has(id))webPrefs.set(id,enabled)}
  }));
  if(version!==revision)return;
- profiles=value;profilesLoaded=true;report?.updateBatch?.();report?.syncModels?.();
+ profiles=value;profilesLoaded=true;report?.updateBatch?.();report?.syncModels?.();report?.insights?.repaint();
 }
 function addSources(parent,result){
  if(!result?.web&&!result?.searched)return;
@@ -414,8 +456,10 @@ chrome.storage.onChanged.addListener((changes,area)=>{
 });
 function appendTurn(log,{text,answer,askedAt,source,elapsed,citation},remove,card){
  const turn=document.createElement('details'),summary=add(turn,'summary');turn.open=true;
- const when=add(summary,'time',askedAt.toTimeString().slice(0,5),'turnTime');
- when.dateTime=askedAt.toISOString();when.title=askedAt.toLocaleString('zh-CN');
+ if(Number.isFinite(askedAt.getTime())){
+  const when=add(summary,'time',askedAt.toTimeString().slice(0,5),'turnTime');
+  when.dateTime=askedAt.toISOString();when.title=askedAt.toLocaleString('zh-CN');
+ }
  mathText(summary,text,'ask');
  const meta=add(summary,'span','','turnMeta'),usage=add(meta,'span','','turnUsage');
  // Older turns stored a combined upload summary and duration in elapsed.
@@ -442,15 +486,16 @@ function showEvidence(summary,group,d,material,images){
 
 function answerKey(value,q){
  if(Array.isArray(value))value=value.join('');
+ if(q.type==='判断题')return studyJudgement.key(value);
  if(typeof value!=='string')return '';
  let key=value.normalize('NFKC').toUpperCase().replace(/^\s*(?:正确答案|答案)\s*:?/,'').replace(/[\s、,;，]+/g,'');
- if(q.type==='判断题')key=({'正确':'A','错误':'B','对':'A','错':'B','√':'A','×':'B'})[key]||key;
  if(!/^[A-Z]+$/.test(key)||[...key].some(k=>!q.options.some(o=>o[0]===k)))return '';
  key=[...new Set(key)].sort().join('');
  return q.type==='多选题'||key.length===1?key:'';
 }
 function fenbiReference(card,q){
- const answer=answerKey(stable(card.querySelector('app-solution-overall .correct-answer')),q);
+ const info=card.querySelector('app-solution-overall');
+ const answer=q.type==='判断题'?studyJudgement.read(info):answerKey(stable(info?.querySelector('.correct-answer')),q);
  const section=card.querySelector('[id^="section-solution-"]')?.cloneNode(true);
  let explanation='';
  if(section){
@@ -463,29 +508,51 @@ function fenbiReference(card,q){
  }
  return answer||explanation?{answer,explanation}:null;
 }
-function showComparison(head,summary,reference,lesson,q){
+function showComparison(head,summary,reference,lesson,q,card){
+ const judge=q.type==='判断题';
+ const badge=add(head,'span');
+ let previous,note;
+ function update(){
+  const answer=judge?studyJudgement.read(card.querySelector('app-solution-overall')):reference?.answer;
+  if(judge&&previous===answer)return;
+  previous=answer;
+  note?.remove();
+  note=compare(badge,summary,judge?{answer,explanation:reference?.explanation}:reference,lesson,q);
+ }
+ update();
+ return judge?update:null;
+}
+function compare(badge,summary,reference,lesson,q){
  const check=lesson.comparison,ai=answerKey(lesson.independentAnswer,q);
- const official=reference?.answer||(reference?.explanation?answerKey(check?.referenceAnswer,q):'');
+ const official=reference?.answer||(q.type!=='判断题'&&reference?.explanation?answerKey(check?.referenceAnswer,q):'');
  const text=v=>typeof v==='string'?v.trim():'';
  const mismatch=!!(reference&&ai&&official&&ai!==official);
- const conflict=mismatch||!!(reference&&check?.status==='different'&&text(check.difference));
- const agreed=!conflict&&ai&&official&&ai===official&&check?.status==='same';
- const badge=add(head,'span',conflict?'不一致':agreed?'一致':'未核对','match'+(conflict?' diff':agreed?'':' unknown'));
+ const conflict=mismatch||!!(reference&&(q.type!=='判断题'||official&&ai)&&check?.status==='different'&&text(check.difference));
+ const local=q.type==='判断题'&&reference?.answer&&(!check?.status||check.status==='unknown');
+ const agreed=!conflict&&ai&&ai===official&&(local||check?.status==='same');
+ badge.textContent=conflict?'不一致':agreed?'一致':'未核对';
+ badge.className='match'+(conflict?' diff':agreed?'':' unknown');
  const pair=ai&&official?`AI 初判 ${ai} · 粉笔 ${official}`:'';
- badge.title=!reference?'未读取到粉笔答案或解析':(pair||'缺少可核对的答案')+(reference.explanation?'':'（仅核对选项）');
+ badge.title=!reference?'未读取到粉笔答案或解析':(pair||'缺少可核对的答案')+(pair&&(local||!reference.explanation)?'（仅核对选项）':'');
  if(!conflict)return;
  const note=add(summary,'div','','difference');
  if(pair)add(note,'b',pair);
  const reason=text(check?.difference),preference=text(check?.preference);
- mathText(note,[reason,preference&&'倾向：'+preference].filter(Boolean).join('\n')||'模型未说明分歧原因和最终倾向。');
+ if(!local||reason||preference)mathText(note,[reason,preference&&'倾向：'+preference].filter(Boolean).join('\n')||'模型未说明分歧原因和最终倾向。');
+ return note;
 }
-function extract(card,stem,images){
+function extract(card,stem,images,shared){
+ return readModule(card,()=>extractVisible(card,stem,images,shared));
+}
+function extractVisible(card,stem,images,shared){
  if(!stem)throw Error('题干尚未加载完整。');
  const rows=optionRows(stem);
  if(card.querySelector('.question-choice-container canvas,.question-choice-container math'))throw Error('暂不支持画布或 MathML 题目。');
  const group=groupFor(card);
  if(!group&&card.closest('.resizable-container')?.querySelector('.left .left-section'))throw Error('材料尚未加载完整，未发送本题。');
- const related=group?{material:getMaterial(group,images),number:txt(card.querySelector('.title-index'))}:{};
+ if(shared&&shared.group!==group)throw Error('材料已切换，未发送本题。');
+ if(shared)images.push(...shared.images);
+ const related=group?{material:shared?.material??getMaterial(group,images),number:txt(card.querySelector('.title-index'))}:{};
  const bodyText=readPart(stem,"题干",images);if(!bodyText)throw Error('未读取到题干文字，请检查题干是否已显示。');
  const title=txt(card.querySelector('.title-left'));
  const judge=/判断题|是非题/.test(title)||rows.some(r=>r.querySelector('.input-radio.true,.input-radio.false'));
@@ -511,7 +578,11 @@ function extract(card,stem,images){
   /使.{0,15}呈现.{0,6}规律|填入问号处.{0,20}规律|将下列.{0,5}图形分为两类/.test(bodyText);
  return {...related,type,isFigureReasoning,quantity:!judge&&isQuantity(card),sentences:split(stem,stem.querySelector("img")?bodyText:null),options};
 }
-function batchRequest(message,signal){
+async function batchRequest(message,signal,prefs){
+ if(!message.question?.animation){
+  const custom=prefs??await studyPrompts.request(message.action==='review'?'review':message.question.followup?'follow':'single');
+  if(Object.keys(custom).length)message.prompts=custom;
+ }
  return new Promise((resolve,reject)=>{
   signal.throwIfAborted();
   const port=chrome.runtime.connect({name:'study-batch'});
@@ -544,7 +615,8 @@ function placeAction(card,host){
 const sourceStyle=new CSSStyleSheet();
 sourceStyle.replaceSync(':host{font:12px/1.6 "Microsoft YaHei",sans-serif;color:#647789;overflow-wrap:anywhere;user-select:text;text-align:left}');
 const sources=new Map();
-const pagePrefs={sourceAtTop:true,hideAnswerCard:true,foldSolution:true};
+const pagePrefs={sourceAtTop:true,hideAnswerCard:true,foldSolution:true,autoOpenAI:true,moduleOnly:false};
+const pageValue=(key,value)=>key==='moduleOnly'?value===true:value!==false;
 function discardSource(card){
  const prev=sources.get(card);if(!prev)return;
  prev.origin.removeAttribute('data-fs-lite-original-source');prev.host.remove();sources.delete(card);
@@ -628,17 +700,19 @@ function syncPage(active){
  }
 }
 const changedPrefs=new Set();
-const refreshPage=()=>syncPage(isSolutionPage());
+function withPaper(read){return report?.withPaper?report.withPaper(read):read()}
+const refreshPage=()=>withPaper(()=>syncPage(isSolutionPage()));
 chrome.storage.local.get(Object.keys(pagePrefs)).then(values=>{
- for(const key of Object.keys(pagePrefs))if(!changedPrefs.has(key))pagePrefs[key]=values[key]!==false;
-}).catch(()=>{}).finally(()=>{prefsReady=true;refreshPage()});
+ for(const key of Object.keys(pagePrefs))if(!changedPrefs.has(key))pagePrefs[key]=pageValue(key,values[key]);
+}).catch(()=>{}).finally(()=>{prefsReady=true;refreshPage();if(pagePrefs.moduleOnly)report?.resetModules();resumeNearby()});
 chrome.storage.onChanged.addListener((changes,area)=>{
  if(area!=='local')return;
- let dirty=false;
  for(const key of Object.keys(pagePrefs))if(changes[key]){
-  changedPrefs.add(key);pagePrefs[key]=changes[key].newValue!==false;dirty=true;
+  changedPrefs.add(key);pagePrefs[key]=pageValue(key,changes[key].newValue);
  }
- if(dirty)refreshPage();
+ if(changes.moduleOnly)report?.resetModules();
+ if(changes.sourceAtTop||changes.foldSolution||changes.hideAnswerCard)refreshPage();
+ if(changes.autoOpenAI)resumeNearby();
 });
 // Fenbi can reuse the same stem and card nodes for a different set of choices.
 // Only compute the detailed fingerprint for questions with a request or answer.
@@ -690,7 +764,7 @@ function holdReadingPosition(card,focusCard){
  };
 }
 let paperCache,cacheFrame;
-// Reuse the existing preference for analysis, demo and follow-up details.
+// Reuse the existing preference for analysis, review, demo and follow-up details.
 let statsFolded=false,statsChanged=false;
 function syncStats(group){
  const {details,toggle}=group;
@@ -702,6 +776,7 @@ function setStatsFolded(value){
  statsChanged=true;
  if(statsFolded===value)return;
  statsFolded=value;
+ if(report?.statsGroup)syncStats(report.statsGroup);
  for(const state of mounted.values()){
   if(state.statsGroup)syncStats(state.statsGroup);
   state.requestStats?.forEach(syncStats);
@@ -715,12 +790,13 @@ chrome.storage.onChanged.addListener((changes,area)=>{
 });
 function statsControls(group,details,card,owner){
  const toggle=button(group,'',async()=>{
-  const restore=holdReadingPosition(card,card);
+  const anchor=card||report?.byNumber.get(report.selected);
+  const restore=anchor&&holdReadingPosition(anchor,anchor);
   setStatsFolded(!statsFolded);restore?.();
   try{await chrome.storage.local.set({analysisStatsFolded:statsFolded})}
   catch(e){if(!needsRefresh(e))toggle.title='未能保存偏好，本次切换仅在当前页面生效。'}
  },'statsToggle');
- toggle.title='一起展开或收起所有题目的分析、演示和追问详情';
+ toggle.title='同步展开或收起分析、复盘、演示和追问详情';
  const controls={details,toggle};
  if(owner){
   const state=mounted.get(card);
@@ -729,12 +805,13 @@ function statsControls(group,details,card,owner){
  syncStats(controls);
  return controls;
 }
-function analysisStats(parent,card,restored,images,time,usage,byNumber=false){
+function analysisStats(parent,card,restored,images,time,usage,byNumber=false,groupSize){
  const group=add(parent,'span','','analysisStats'),details=add(group,'span','','statsText');
  const label=add(details,'time');
  if(byNumber)add(details,'small','已按试卷和题号恢复，内容未完全核对。','restoreNotice');
  const pictures=images.length&&'识别到 '+images.length+' 张图';
- const duration=time&&'分析用时 '+time;
+ const combined=Number.isSafeInteger(groupSize)&&groupSize>1;
+ const duration=combined?groupSize+' 题合计'+(time?'用时 '+time:''):time&&'分析用时 '+time;
  function updateCache(status){
   if(controls.status===status)return;
   controls.status=status;
@@ -742,7 +819,7 @@ function analysisStats(parent,card,restored,images,time,usage,byNumber=false){
   const help=[];
   if(status==='本题已缓存')help.push(restored?'这次直接读取了本机保存的分析，没有再次调用 AI。':'分析已保存在这台电脑上，下次打开本题可以直接查看。');
   if(pictures)help.push('追问或生成演示时会再次发送这些图片。');
-  help.push('Token 是 AI 处理内容的计量单位。这里显示的是生成这份分析时的用量。');
+  help.push(combined?'耗时和 Token 是这 '+groupSize+' 道题共用一次请求的总数，各题显示同一份统计，请勿重复相加。':'Token 是 AI 处理内容的计量单位。这里显示的是生成这份分析时的用量。');
   label.title=[...help,label.title].filter(Boolean).join('\n');
  }
  const controls=statsControls(group,details,card);
@@ -1010,8 +1087,8 @@ async function lessonIdentity(question,images,textOnly=false){
  }
  return cacheDigest(JSON.stringify(content));
 }
-function cacheSource({web,searched,sources,time,model,usage}){
- return {web,searched,sources,time,model,usage};
+function cacheSource({web,searched,sources,time,model,usage,groupSize}){
+ return {web,searched,sources,time,model,usage,groupSize};
 }
 function modelBadge(parent,name,role){
  if(role){
@@ -1041,56 +1118,15 @@ function demoTimeLabel(picker,card){
  statsControls(group,label,card,picker);
  return (elapsed,usage)=>studyTokens.show(label,elapsed?'生成耗时 '+elapsed:'',usage);
 }
-// Build the editor only when opened. A paper may contain hundreds of questions.
-function createPromptEditor(box){
- const label=add(box,'label','演示提示词');
- const input=add(box,'textarea','','promptInput');input.id=label.htmlFor='demoPrompt';
- input.rows=4;input.maxLength=1200;input.disabled=true;
- const hint=add(box,'small','保存后对所有题目生效，生成演示时会发送给模型。请勿填写密钥或个人信息。');
- hint.id='promptHint';input.setAttribute('aria-describedby',hint.id);
- const actions=add(box,'div','','promptActions');
- const save=button(actions,'保存',commit,'savePrompt');
- const reset=button(actions,'恢复默认',()=>{input.value=studyDemo.defaultPrompt;edited()},'resetPrompt');
- const status=add(actions,'output');status.setAttribute('role','status');
- let savedText,revision=0,saving=false;
- function controls(){
-  input.disabled=saving||savedText===undefined;
-  save.disabled=input.disabled||input.value.trim()===savedText;
-  reset.disabled=input.disabled||input.value===studyDemo.defaultPrompt;
- }
- function message(text,error=false){status.textContent=text;status.className=error?'err':''}
- function edited(){controls();message(save.disabled?'':'尚未保存')}
- input.oninput=edited;
- function sync(text){
-  const dirty=savedText!==undefined&&input.value.trim()!==savedText;
-  revision++;savedText=text;
-  if(!dirty||input.value.trim()===text){input.value=text;message('')}
-  else message('其他页面或题目已修改提示词，当前草稿已保留。');
-  controls();
- }
- async function open(){
-  if(savedText===undefined){
-   const start=revision;
-   try{
-    const text=await studyDemo.load();
-    if(start===revision)sync(text);
-   }catch(e){message(needsRefresh(e)?studyCache.refreshMessage:'读取失败，请收起后重试。',true)}
-  }
-  if(!box.hidden&&!input.disabled)input.focus({preventScroll:true});
- }
- async function commit(){
-  if(save.disabled||needsRefresh())return;
-  saving=true;controls();
-  try{
-   sync(await studyDemo.save(input.value));
-   message('已保存，下次生成时生效。');
-  }catch(e){message(needsRefresh(e)?studyCache.refreshMessage:e.message||'保存失败，请重试。',true)}
-  finally{saving=false;controls()}
- }
- controls();return {open,sync,dirty:()=>saving||!save.disabled};
-}
-function refreshCacheMarks(){
- if(!cacheFrame)cacheFrame=requestAnimationFrame(()=>{cacheFrame=0;report?.updateBatch?.()});
+// Cache checks and requests can finish together. Touch only the affected numbers.
+const changedNumbers=new Set();
+function refreshCacheMarks(number){
+ if(number)changedNumbers.add(number);
+ if(!cacheFrame)cacheFrame=requestAnimationFrame(()=>{
+  cacheFrame=0;
+  report?.updateProgress(changedNumbers);
+  changedNumbers.clear();
+ });
 }
 // The index resolves for the whole paper at once. Yield between small batches
 // of DOM fingerprints, giving the landing question and visible cards priority.
@@ -1121,11 +1157,12 @@ function waitForCacheCheck(session,number){
 function loadPaper(path,generation={}){
  const knownId=paperCache?.path===path?paperCache.id:undefined;
  const session=paperCache={path,entries:{},error:'',generation,id:knownId};
- session.ready=studyCache.send('cacheIndex',{path}).then(({entries,disabled,id})=>{
+ session.ready=studyCache.send('cacheIndex',{path}).then(({entries,disabled,id,hasReview})=>{
+  session.entriesReady=true;session.hasReview=hasReview;
   session.disabled=disabled;session.entries=entries||{};session.id=id||knownId;
   session.first=Number(Object.keys(session.entries)[0]);
  }).catch(e=>{
-  session.indexFailed=true;session.error=e.message;
+  session.entriesReady=session.indexFailed=true;session.error=e.message;
   if(paperCache===session)needsRefresh(e,true);
  });
  return session;
@@ -1136,6 +1173,10 @@ chrome.storage.onChanged.addListener((changes,area)=>{
  if(removed||changes.cacheRenamed||changes.analysisCache)report.cachePanel?.schedule();
  if(!changes.analysisCache&&(!removed||removed.id&&paperCache.id&&removed.id!==paperCache.id))return;
  if(report.path!==solutionKey())return;
+ if(removed?.review){
+  if(paperCache.id===removed.id){paperCache.hasReview=false;report.insights.resetCache(true)}
+  return;
+ }
  if(removed?.number&&paperCache.id===removed.id){
   delete paperCache.entries[removed.number];
   for(const state of mounted.values())state.forgetAnswer(removed.number);
@@ -1143,6 +1184,7 @@ chrome.storage.onChanged.addListener((changes,area)=>{
  }
  if(removed?.number)return;
  const session=loadPaper(report.path,removed?undefined:paperCache.generation);
+ report.insights.resetCache(!!removed);
  for(const state of mounted.values())state.checkCache(session);
  report.updateBatch();
 });
@@ -1177,7 +1219,7 @@ function mount(card,stem,number){
   state.images.observe(stem.parentElement,options);
   if(state.group)state.images.observe(state.group,options);
  }
- const original=stable(stem);let saved,busy=false,question,images=[];
+ const original=stable(stem);let saved,busy=false,question,images=[],deferred=false;
  state.matches=()=>!state.fingerprint||state.fingerprint===questionKey(stem,state.group);
  const turns=[],versions=[];
  const recent=()=>turns.slice(-5).map(({text,answer})=>({question:text,answer}));
@@ -1185,7 +1227,7 @@ function mount(card,stem,number){
  let storedDigest='',recordVersion='',clearing=false,pendingSave=Promise.resolve(),revision=0,removals=0,saving=0;
  state.needsLeaveWarning=()=>saving||clearing||go.classList.contains('wait')||
   (saved&&(busy||!storedDigest||paperCache?.disabled||box.querySelector('.cacheWarning')||
-   followField?.value.trim()||state.promptEditor?.dirty()));
+   followField?.value.trim()));
  state.forgetAnswer=key=>{
   if(String(number)!==key)return;
   revision++;removals++;
@@ -1199,16 +1241,22 @@ function mount(card,stem,number){
  state.hasOldCache=()=>!saved&&(readFailed||!!unmatched&&conflict);
  state.canAnalyze=()=>!checking&&!busy&&!state.done();
  state.canBatch=()=>state.canAnalyze()&&!unmatched&&!readFailed;
- state.batch=(id,web,signal)=>state.canBatch()&&analyze(id,true,web,signal);
+ state.batch=(id,web,signal,prepared)=>state.canBatch()&&analyze(id,true,web,signal,prepared);
  const go=button(action.shadow,'AI 分析',()=>{
   if(saved){if(!state.show)selectMaterial();show(!state.show);return}
   return cached||unmatched?restoreCache():analyze();
  },'go');
- const idleLabel=()=>readFailed?'重试缓存':conflict?'旧缓存':cached||unmatched?'查看缓存':'AI 分析';
+ const idleLabel=()=>readFailed?'重试缓存':conflict?'旧缓存':cached||unmatched?'查看解析':'AI 分析';
+ state.deferred=()=>deferred;
  state.restoreNearby=(stillNear=()=>true)=>{
+  if(deferred&&stillNear()){
+   const restore=holdReadingPosition(card);
+   show(true);restore?.();return Promise.resolve();
+  }
   if(!saved&&!busy&&!checking&&!state.show&&!readFailed&&(cached||unmatched&&!checkedRecord))return restoreCache(false,true,stillNear);
  };
  state.checkCache=async session=>{
+  if(deferred&&sessionAtRender&&sessionAtRender.generation!==session.generation)state.forgetAnswer(String(number));
   if(state.statsGroup){
    // Deleting the paper invalidates the saved version for every open answer.
    if(sessionAtRender&&sessionAtRender.generation!==session.generation)state.forgetAnswer(String(number));
@@ -1249,8 +1297,9 @@ function mount(card,stem,number){
   }
   finally{
    if(paperCache===session&&mounted.get(card)===state){
-    checking=go.disabled=false;go.textContent=idleLabel();
-    refreshCacheMarks();
+    checking=go.disabled=false;
+    const label=idleLabel();if(go.textContent!==label)go.textContent=label;
+    refreshCacheMarks(number);
     if((cached||unmatched)&&jumpToCache===session.path&&number===session.first){
      requestAnimationFrame(()=>{
       const row=report?.rowByCard?.get(card);
@@ -1269,10 +1318,11 @@ function mount(card,stem,number){
  function persist(originalRecord){
   if(clearing)return;
   // Each write must use the version returned by the previous write from this card.
-  const write=++revision,session=paperCache,details=state.statsGroup;
+  const write=++revision,session=paperCache;
   saving++;
   return pendingSave=pendingSave.then(()=>saveRecord(session,write,originalRecord)).then(ok=>{
-   if(details&&details===state.statsGroup&&write===revision){
+   const details=state.statsGroup;
+   if(details&&write===revision){
     if(sessionAtRender?.generation!==paperCache?.generation)details.updateCache('本题未缓存');
     else if(ok)details.updateCache('本题已缓存');
     else if(session?.disabled||paperCache?.disabled)details.updateCache('自动缓存已关闭');
@@ -1319,7 +1369,7 @@ function mount(card,stem,number){
   const d=record.lesson;
   add(box,'strong','第 '+number+' 题 · 缓存分析');
   modelBadge(box,record.meta?.model,'分析模型');
-  state.statsGroup=analysisStats(box,card,true,[],record.meta?.time,record.meta?.usage);
+  state.statsGroup=analysisStats(box,card,true,[],record.meta?.time,record.meta?.usage,false,record.meta?.groupSize);
   add(box,changed?'p':'small',reason,changed?'err':'');
   if(d.basis)mathText(box,d.basis);
   mathText(box,d.idea);addSources(box,record.meta);
@@ -1398,7 +1448,7 @@ function mount(card,stem,number){
    if(!valid())return;
    conflict=changed;readFailed=false;
    if(changed){cached='';unmatched=digest}
-   if(changed&&nearbyOnly&&!wantOpen){checkedRecord=true;refreshCacheMarks();return}
+   if(changed&&nearbyOnly&&!wantOpen){checkedRecord=true;refreshCacheMarks(number);return}
    if(!globalThis.katex&&/\$|\\[\[(]/.test(JSON.stringify(record))){
     try{await (mathModule??=import(chrome.runtime.getURL('vendor/katex.min.js')))}
     catch(e){mathModule=null;needsRefresh(e,true)}
@@ -1428,7 +1478,7 @@ function mount(card,stem,number){
    busy=go.disabled=wantOpen=false;
    if(mounted.get(card)===state){
     if(paperCache!==session)state.checkCache(paperCache);
-    else if(display){show(true);restore?.();refreshCacheMarks()}
+    else if(display){show(true);restore?.();refreshCacheMarks(number)}
     else go.textContent=idleLabel();
    }
   }
@@ -1462,16 +1512,28 @@ function mount(card,stem,number){
    if(!materialSelection.has(state.group))selectMaterial();
    on=materialSelection.get(state.group)===state;
   }
+  if(on&&deferred){
+   if(!state.matches()){schedule();return}
+   try{
+    const warning=box.querySelector(".cacheWarning");
+    render(saved,meta.time,{...meta,reference:fenbiReference(card,question)});
+    if(warning)box.append(warning);
+    deferred=false;
+    state.statsGroup.updateCache(storedDigest?'本题已缓存':saving?'正在缓存':paperCache?.disabled?'自动缓存已关闭':'本题未缓存');
+   }catch{
+    if(!box.querySelector('.renderWarning'))add(box,'small','解析暂时无法显示，请收起后重试。','err renderWarning');
+   }
+  }
   state.show=on;
   for(const x of [...state.parts,panel.host])x.style.display=on?'block':'none';
   state.evidence?.show(on&&!state.analysisFolded);
   state.syncVisuals();
-  go.textContent=go.disabled?'分析中':saved?(on?'收起分析':'查看分析'):idleLabel();
+  go.textContent=go.disabled?'分析中':saved?(on?'收起解析':'查看解析'):idleLabel();
   go.setAttribute('aria-expanded',String(on));
  }
  go.setAttribute('aria-expanded','false');
  const str=v=>typeof v==='string'?v.trim():'';
- async function request(payload,status,web,signal,media=images,id){
+ async function request(payload,status,web,signal,media=images,id,prepared){
   if(needsRefresh())throw Error(studyCache.refreshMessage);
   await profileReady;if(!profilesLoaded)throw Error('无法读取接口设置，请刷新。');
   // A batch pins its starting profile. Each interactive request uses the current one.
@@ -1483,9 +1545,14 @@ function mount(card,stem,number){
   const stop=()=>clearInterval(timer);state.controller.signal.addEventListener('abort',stop,{once:true});
   try{
    if(mounted.get(card)!==state||stable(stem)!==original||groupFor(card)!==state.group||!state.matches())throw Error('题目已切换，请刷新页面。');
-   const reference=payload.followup?null:fenbiReference(card,payload);
-   const message={action:'analyze',web,profile,question:reference?{...payload,fenbiReference:reference}:payload,...(media.length?{images:media}:{})};
-   const result=await batchRequest(message,signal?AbortSignal.any([signal,state.controller.signal]):state.controller.signal);
+   const reference=prepared?.payload?prepared.reference:payload.followup?null:fenbiReference(card,payload);
+   let result;
+   if(prepared?.send)result=await prepared.send(number);
+   else{
+    const message={action:'analyze',web,profile,question:reference?{...payload,fenbiReference:reference}:payload,...(media.length?{images:media}:{})};
+    const send=prepared?.transport??batchRequest;
+    result=await send(message,signal?AbortSignal.any([signal,state.controller.signal]):state.controller.signal);
+   }
    if(mounted.get(card)!==state||stable(stem)!==original||groupFor(card)!==state.group||!state.matches())throw Error('题目已切换，请刷新页面。');
    if(result?.error)throw studyTokens.error(result.error+(!web&&media.length&&/^HTTP (400|415|422)/.test(result.error)?' 请确认模型和接口支持图片输入。':''),result.usage);
    if(!globalThis.katex&&/\$|\\[\[(]/.test(JSON.stringify([result?.lesson,payload.followup]))){
@@ -1493,19 +1560,23 @@ function mount(card,stem,number){
     try{await (mathModule??=import(chrome.runtime.getURL('vendor/katex.min.js')))}
     catch(e){mathModule=null;needsRefresh(e,true)}
    }
-   return {reference,data:result?.lesson,model:str(result?.model),usage:result?.usage,time:elapsed(),web:web&&!payload.skipDiagramSearch,searched:result?.searched,sources:result?.sources};
+   return {reference,data:result?.lesson,model:str(result?.model),usage:result?.usage,time:result?.groupTime||elapsed(),groupSize:result?.groupSize,web:result?.web??(web&&!payload.skipDiagramSearch),searched:result?.searched,sources:result?.sources};
   }catch(e){
    if(needsRefresh(e))throw Error(studyCache.refreshMessage);
    throw e;
   }finally{stop();state.controller.signal.removeEventListener('abort',stop);if(status!==go)status.textContent=payload.animation?'生成中':''}
  }
- function drawLesson(question,images,d,time,search,record,redo,clearLesson){
+ function validateLesson(question,d,search){
   const math=question.quantity||d?.quantity===true;
   if(math)question.quantity=true;
   const answers=question.options.map(o=>d?.choices?.[o[0]]);
   if(!str(d?.idea))throw studyTokens.error("未收到题干分析，请重试。",search.usage);
   if(!math&&answers.some(x=>!str(x?.why)||!str(x?.verdict)))throw studyTokens.error('模型未完整解释所有选项，请重试。',search.usage);
   if(question.material&&!str(d.basis))throw studyTokens.error('模型未给出本题的材料依据，请重试。',search.usage);
+  return {math,answers};
+ }
+ function drawLesson(question,images,d,time,search,record,redo,clearLesson){
+  const {math,answers}=validateLesson(question,d,search);
   // Prepare the replacement off the page. A failed retry keeps the old answer intact.
   const parts=[];
   function insert(anchor){
@@ -1524,8 +1595,8 @@ function mount(card,stem,number){
   const evidence=question.material?showEvidence(body,state.group,d,question.material,images):null;
   mathText(body,d.idea);
   modelBadge(head,search.model,'分析模型');
-  showComparison(head,body,search.reference,d,question);
-  const statsGroup=analysisStats(head,card,!!record,images,time,search.usage,search.byNumber);
+  const refreshComparison=showComparison(head,body,search.reference,d,question,card);
+  const statsGroup=analysisStats(head,card,!!record,images,time,search.usage,search.byNumber,search.groupSize);
   addSources(body,search);
   const again=button(head,'重新分析',redo,'again');
   again.title='重新分析本题，保留追问和演示';
@@ -1547,7 +1618,7 @@ function mount(card,stem,number){
   for(const host of state.parts)host.remove();
   state.parts=parts.map(({anchor,host})=>{anchor.after(host);return host});
   state.evidence?.dispose();state.evidence=evidence;
-  state.statsGroup=statsGroup;state.notes=notes;state.figures=figures;expandBody(true);
+  state.refreshComparison=refreshComparison;state.statsGroup=statsGroup;state.notes=notes;state.figures=figures;expandBody(true);
   return {slot,again,clear,problem};
  }
  function render(d,time,search,record){
@@ -1561,12 +1632,9 @@ function mount(card,stem,number){
   const bar=add(followBar,'div','','demoBar'),tools=add(bar,'div','','demoTools');
   bar.setAttribute('role','group');bar.setAttribute('aria-label','题目演示');
   const demo=button(tools,'生成演示',generate,'demo');
-  const promptToggle=button(tools,'提示词',togglePrompt,'promptToggle');
-  promptToggle.setAttribute('aria-expanded','false');promptToggle.setAttribute('aria-controls','demoPromptBox');
   const locate=button(tools,'查看演示',locateDemo,'demoLink');locate.hidden=true;
   const pop=button(tools,'小窗',openWindow,'demoLink');pop.hidden=true;
   const demoStatus=add(bar,'div','','status');demoStatus.setAttribute('role','status');
-  const promptBox=add(box,'div','','promptBox');promptBox.id='demoPromptBox';promptBox.hidden=true;
   const conversation=add(box,'div','','conversation');
   const log=add(conversation,'div','','timeline');log.setAttribute('aria-live','polite');
   const compose=add(conversation,'div','','compose'),field=add(compose,'textarea');
@@ -1588,17 +1656,6 @@ function mount(card,stem,number){
   followFloat.setAttribute('aria-pressed','false');
   const status=add(compose,'div','','status');status.setAttribute('role','status');
   const send=button(compose,'发送',ask,'go');
-  promptBox.onkeydown=e=>{
-   if(e.key==='Escape'&&!e.isComposing&&!promptBox.hidden){
-    e.stopPropagation();togglePrompt();promptToggle.focus({preventScroll:true});
-   }
-  };
-  function togglePrompt(){
-   promptBox.hidden=!promptBox.hidden;promptToggle.setAttribute('aria-expanded',String(!promptBox.hidden));
-   if(promptBox.hidden)return;
-   state.promptEditor??=createPromptEditor(promptBox);
-   state.promptEditor.open();
-  }
   field.onkeydown=e=>{if(e.isTrusted&&e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();ask()}};
   async function clearLesson(){
    if(busy||!saved||needsRefresh())return;
@@ -1619,7 +1676,7 @@ function mount(card,stem,number){
     state.notes?.dispose();state.figures?.dispose();state.motion?.dispose();
     state.evidence?.dispose();state.evidence=state.notes=state.figures=state.motion=null;
     for(const host of state.parts)host.remove();
-    state.parts=[];state.statsGroup=state.promptEditor=null;state.requestStats?.clear();box.replaceChildren();turns.length=versions.length=0;
+    state.parts=[];state.refreshComparison=state.statsGroup=null;state.requestStats?.clear();box.replaceChildren();turns.length=versions.length=0;
     saved=question=meta=sessionAtRender=contentDigest=currentDigest=undefined;
     images=[];aliases=[];cached=unmatched=storedDigest=recordVersion='';readFailed=conflict=checkedRecord=false;
    }catch(e){
@@ -1756,7 +1813,7 @@ function mount(card,stem,number){
    if(busy||needsRefresh())return;
    lock(true);demo.textContent='生成中';demo.classList.add('wait');demoStatus.className='status';demoStatus.textContent='';
    try{
-    const followup=await studyDemo.load();
+    const followup=(await studyPrompts.load(['demo'])).demo;
     const {marks,imageMarks,image_marks,comparison,...analysis}=saved;
     const payload={...question,analysis,animation:true,skipDiagramSearch:true,history:recent(),followup};
     if(current>=0&&state.motion){
@@ -1798,29 +1855,37 @@ function mount(card,stem,number){
    finally{lock(false);field.disabled=false;send.textContent='发送';send.classList.remove('wait');if(state.show||state.dockFollow)field.focus({preventScroll:true})}
   }
  }
- async function fetchLesson(status,id,background=false,web,signal){
+ async function fetchLesson(status,id,background=false,web,signal,prepared){
   if(!background)await prepareBatchImages(card,state.controller.signal);
-  const media=[],payload=extract(card,stem,media);
+  const media=prepared?.media??[],payload=prepared?.payload??extract(card,stem,media);
   if(!saved){
    state.fingerprint=questionKey(stem,state.group);watchImages();
-   fitStatus();window.addEventListener('resize',fitStatus);
+   if(!background||report?.nearby.has(card)){
+    fitStatus();window.addEventListener('resize',fitStatus);
+   }
   }
-  const result=await request(payload,status,web,signal,media,id);
+  const result=await request(payload,status,web,signal,media,id,prepared);
   signal?.throwIfAborted();state.controller.signal.throwIfAborted();
   return {payload,media,result};
  }
- async function analyze(id,background=false,web,signal){
+ async function analyze(id,background=false,web,signal,prepared){
   if(!state.canAnalyze()||needsRefresh())return;
   if(!background)selectMaterial();
   const session=paperCache,startedAt=removals;
-  ensurePanel();busy=go.disabled=true;report?.updateBatch?.();state.requestStats?.clear();box.replaceChildren();go.classList.add('wait');go.textContent='分析中';
+  ensurePanel();busy=go.disabled=true;refreshCacheMarks(number);state.requestStats?.clear();box.replaceChildren();go.classList.add('wait');go.textContent='分析中';
   let restore;
   if(!background)panel.host.style.display='none';
   try{
-   const {payload,media,result}=await fetchLesson(go,id,background,web,signal);
+   const {payload,media,result}=await fetchLesson(go,id,background,web,signal,prepared);
    images=media;question=payload;
-   restore=holdReadingPosition(card);
-   render(result.data,result.time,result);saved=result.data;
+   // Validate every answer immediately, even when its UI will be built later.
+   if(background&&(!pagePrefs.autoOpenAI||scrolling||!report?.nearby.has(card))){
+    validateLesson(payload,result.data,result);deferred=true;
+   }else{
+    restore=holdReadingPosition(card);
+    render(result.data,result.time,result);
+   }
+   saved=result.data;
    meta=cacheSource(result);contentDigest=undefined;
    sessionAtRender=startedAt===removals?session:null;persist();
    return true;
@@ -1832,8 +1897,9 @@ function mount(card,stem,number){
   }finally{
    busy=go.disabled=false;clock.textContent='';go.classList.remove('wait');
 
-   window.removeEventListener('resize',fitStatus);show(!!saved||!background);restore?.();
-   report?.updateBatch?.();
+   window.removeEventListener('resize',fitStatus);show(!deferred&&(!!saved||!background));restore?.();
+   if(deferred&&report?.warm.has(card))report.queueRestore(card);
+   refreshCacheMarks(number);
   }
  }
 }
@@ -1854,18 +1920,21 @@ function questionResult(card,info){
  if(choices?.querySelector('.input-radio.wrong,.input-checkbox.wrong,.input-checkbox.correctLost'))return '错误';
  return choices?.querySelector('.input-radio.correct,.input-checkbox.correct')?'正确':'未知';
 }
+function siteRate(info){
+ const rate=stable(info.querySelector('.correct-rate')).replace(/\s/g,'').match(/^(\d+(?:\.\d+)?)%$/);
+ return rate&&Number(rate[1])<=100?Number(rate[1]):null;
+}
 function stats(){
  const seen=new Set(),rows=[];
  for(const c of document.querySelectorAll('.ti-container')){
   const n=Number(stable(c.querySelector('.title-index')).match(/\d+/)?.[0]);if(!n||seen.has(n))continue;
   const info=c.querySelector('app-solution-overall');if(!info)continue;seen.add(n);
-  const rate=stable(info.querySelector('.correct-rate')).replace(/\s/g,'').match(/^(\d+(?:\.\d+)?)%$/);
-  const v=rate&&Number(rate[1])<=100?Number(rate[1]):null;
+  const v=siteRate(info);
   const result=standalone()&&info.closest('.analysis-only')?'未知':questionResult(c,info);
   const point=c.querySelector('[id^="section-keypoint-"]');
   const labels=[...(point?.querySelectorAll('.solution-keypoint-item-name')||[])].map(stable);
   const topic=labels.length?labels.slice(0,2).join(' · '):stable(point).replace(/^考点\s*/,'');
-  rows.push({c,n,result,rate:v,level:v==null?'未分档':v>=75?'简单':v>=45?'中等':'较难',t:timeValue(stable(info.querySelector('.answer-time'))),topic,first:c.closest('.questions-container')?.querySelector('.ti-container')===c});
+  rows.push({c,n,result,rate:v,t:timeValue(stable(info.querySelector('.answer-time'))),topic,first:c.closest('.questions-container')?.querySelector('.ti-container')===c});
  }
  return rows.sort((a,b)=>a.n-b.n);
 }
@@ -1929,11 +1998,15 @@ function splitExam(rows,exam){
   const matches=sections.filter(x=>x.name===name);
   const source=matches.length===1&&matches[0].count===items.length?matches[0]:null;
   const right=source?.right??items.filter(x=>x.result==='正确').length;
-  const seconds=source?.seconds??(items.every(x=>x.t!=null||x.result==='未答')?items.reduce((sum,x)=>sum+(x.t||0),0):null);
-  const answered=items.filter(x=>x.t!=null&&['正确','错误'].includes(x.result));
-  const mean=answered.length?Math.round(answered.reduce((sum,x)=>sum+x.t,0)/answered.length):null;
-  return {name,items,right,seconds,mean};
+  return blockTimes({name,items,right,reported:source?.seconds});
  });
+}
+function blockTimes(block){
+  const {items,reported}=block;
+  block.seconds=reported??(items.every(x=>x.t!=null||x.result==='未答')?items.reduce((sum,x)=>sum+(x.t||0),0):null);
+  const answered=items.filter(x=>x.t!=null&&['正确','错误'].includes(x.result));
+  block.mean=answered.length?Math.round(answered.reduce((sum,x)=>sum+x.t,0)/answered.length):null;
+  return block;
 }
 function averageScoreRate(rows,total){
  let sum=0,count=0;
@@ -1942,36 +2015,46 @@ function averageScoreRate(rows,total){
  return {label:count?(sum/count).toFixed(2)+'%':'暂无',note:`全站平均得分率按每道题的全站正确率等权计算，缺失不计（${count}/${expected} 题）。`};
 }
 let report,targets=studyTiming.defaults;
+let difficulty=studyDifficulty.defaults,difficultyChanged=false;
+function applyDifficulty(value){
+ difficulty=value;
+ report?.refreshReview?.();
+}
+studyDifficulty.load().then(value=>{if(!difficultyChanged)applyDifficulty(value)}).catch(()=>{});
 const timed=r=>r.t!=null&&(r.result==='正确'||r.result==='错误');
 const overtime=(r,categories)=>timed(r)&&r.t>studyTiming.limit(targets,categories.get(r.c));
-function markTimes(rows=[],categories,buttons){
- const late=new Set();
- for(const r of rows){
+function markTime(r,categories,buttons,local=false){
   const over=overtime(r,categories),b=buttons?.get(r.n);
   if(b){
    b.classList.toggle('slow',over);
    const label=`第 ${r.n} 题，${r.result}${over?'，超时':''}`;
    if(b.getAttribute('aria-label')!==label)b.setAttribute('aria-label',label);
   }
-  if(!over)continue;
+  if(!over&&!local)return;
   const item=r.c.querySelector('app-solution-overall .answer-time')?.closest('.overall-item');
-  if(item){item.toggleAttribute('data-fs-lite-overtime',true);late.add(item)}
+  item?.toggleAttribute('data-fs-lite-overtime',over);
+  return over&&item;
+}
+function markTimes(rows=[],categories,buttons){
+ const late=new Set();
+ for(const r of rows){
+  const item=markTime(r,categories,buttons);if(item)late.add(item);
  }
  for(const item of document.querySelectorAll('[data-fs-lite-overtime]'))if(!late.has(item))item.removeAttribute('data-fs-lite-overtime');
 }
 function applyTargets(value){targets=value;if(report){markTimes(report.rows,report.categories,report.buttons);report.refreshReview?.()}}
 studyTiming.load().then(applyTargets).catch(()=>{});
 chrome.storage.onChanged.addListener((changes,area)=>{
- if(area==='local'&&changes.demoPrompt){
-  const text=studyDemo.normalize(changes.demoPrompt.newValue);
-  for(const state of mounted.values())state.promptEditor?.sync(text);
- }
  if(area==='local')for(const key of Object.keys(changes))if(key.startsWith('studyWeb:')){webPrefs.set(key.slice(9),changes[key].newValue===true)}
  if(area==='local'&&changes.studyProfiles){
   if(studyCache.expired())needsRefresh();
   updateProfiles(studyProfiles.normalize(changes.studyProfiles.newValue)).catch(e=>needsRefresh(e));
  }
  if(area==='local'&&changes.studySeconds)applyTargets(studyTiming.normalize(changes.studySeconds.newValue));
+ if(area==='local'&&changes.studyDifficulty){
+  difficultyChanged=true;
+  applyDifficulty(studyDifficulty.normalize(changes.studyDifficulty.newValue));
+ }
 });
 function drawReview(details,view,rows,blocks,exam){
  const known=rows.filter(r=>r.result!=='未知');
@@ -1992,14 +2075,46 @@ function drawReview(details,view,rows,blocks,exam){
  }
  const missing=[exam.total>rows.length?`已读取 ${rows.length}/${exam.total} 题`:'',known.length&&rows.length>known.length?`${rows.length-known.length} 题结果未知`:''].filter(Boolean);
  if(missing.length)add(overview,'small',missing.join(' · '));
- const levels=add(overview,'div','','levels');
- for(const level of ['简单','中等','较难','未分档']){
-  const set=known.filter(r=>r.level===level);if(!set.length)continue;
+ const levels=add(overview,'div','','levels'),ranges=studyDifficulty.ranges(difficulty);
+ const levelOf=r=>studyDifficulty.level(r.rate,difficulty);
+ function fillNumbers(buttons,items,index){
+  for(const r of items){
+   const b=button(buttons,String(r.n),()=>view.jump(r,'review'));b.dataset.result=r.result;
+   index.set(r.n,b);
+   if(view.selected===r.n)b.setAttribute('aria-current','true');
+   b.toggleAttribute('data-analyzed',!!mounted.get(r.c)?.done());
+   b.classList.toggle('slow',late.has(r));
+   b.setAttribute('aria-label',`第 ${r.n} 题，${r.result}，${levelOf(r)}，${duration(r.t)}${late.has(r)?'，超时':''}`);
+  }
+ }
+ const group=add(overview,'section','','difficultyList');group.id='difficulty-questions';
+ const heading=add(group,'header'),caption=add(heading,'b'),total=add(heading,'small');
+ const list=add(group,'div','','chart');
+ const groups=new Map();
+ function expand(name){
+  const items=groups.get(name);
+  view.activeLevel=items?name:null;
+  for(const tab of levels.children)tab.setAttribute('aria-expanded',String(tab.dataset.level===view.activeLevel));
+  view.difficultyButtons.clear();list.replaceChildren();group.hidden=!items;
+  if(!items)return;
+  caption.textContent=name==='未分档'?'未分档题目':name+'题';
+  total.textContent=`共 ${items.length} 题`;
+  group.setAttribute('aria-label',name+'题号');
+  fillNumbers(list,items,view.difficultyButtons);
+ }
+ for(const [level,range] of Object.entries(ranges)){
+  const set=known.filter(r=>levelOf(r)===level);if(!set.length)continue;
   const right=set.filter(r=>r.result==='正确').length,ratio=pct(right,set.length);
-  const item=add(levels,'div','','level');item.dataset.level=level;
+  groups.set(level,set);
+  const item=button(levels,'',()=>expand(view.activeLevel===level?null:level),'level');
+  item.dataset.level=level;item.setAttribute('aria-controls',group.id);
+  item.setAttribute('aria-label',`${level}，答对 ${right}/${set.length}，正确率 ${ratio}，查看题号`);
+  item.title=level==='未分档'?range:range+'\n可在设置中的「难度范围」调整';
   add(item,'b',level);add(item,'span',`${right}/${set.length}`);add(item,'strong',ratio);
   add(add(item,'i'),'i').style.width=ratio;
  }
+ expand(view.activeLevel);
+ view.insights.mount(details);
  const numbers=add(details,'div','','numbers');
  for(const {name,items,right,seconds,mean} of blocks){
   const area=add(numbers,'section','','major'),head=add(area,'header');
@@ -2011,15 +2126,9 @@ function drawReview(details,view,rows,blocks,exam){
   if(mean!=null)add(times,'span','均时 '+duration(mean));
   const over=items.filter(r=>late.has(r)).length;
   if(over)add(times,'span',`超时 ${over} 题`,'late');
+  view.insights.mountModule(area,name);
   const buttons=add(area,'div','','chart');buttons.setAttribute('aria-label',name);
-  for(const r of items){
-   const b=button(buttons,String(r.n),()=>view.jump(r));b.dataset.result=r.result;
-   view.reviewButtons.set(r.n,b);
-   if(view.selected===r.n)b.setAttribute('aria-current','true');
-   b.toggleAttribute('data-analyzed',!!mounted.get(r.c)?.done());
-   b.classList.toggle('slow',late.has(r));
-   b.setAttribute('aria-label',`第 ${r.n} 题，${r.result}，${r.level}，${duration(r.t)}${late.has(r)?'，超时':''}`);
-  }
+  fillNumbers(buttons,items,view.reviewButtons);
  }
 }
 function modelControls(view,tools,heading,close){
@@ -2030,7 +2139,7 @@ function modelControls(view,tools,heading,close){
   const open=!list;close();
   if(!open||needsRefresh())return;
   heading.textContent='切换模型';toggle.setAttribute('aria-expanded','true');
-  list=add(panel,'div','','modelList');render();
+  list=add(panel,'div','','modelList');render();view.layout?.open('models');
  },'modelToggle');
  const label=tools.icon(toggle,'M3 7h17l-4-4m5 14H4l4 4M20 7l-4 4M4 17l4-4');
  toggle.setAttribute('aria-expanded','false');
@@ -2100,7 +2209,7 @@ function modelControls(view,tools,heading,close){
 function batchControls(view,tools,blocks,job){
  const box=add(view.details,'div','','batchBox');box.hidden=!job.open;
  const badge=add(view.details.querySelector('header'),'span','','batchModel');
- badge.parentNode.insertBefore(badge,badge.parentNode.querySelector('button.close'));badge.hidden=true;
+ badge.parentNode.insertBefore(badge,badge.parentNode.querySelector('.panelReset'));badge.hidden=true;
  let lookup;
  async function showModel(){
   badge.hidden=!job.open;
@@ -2116,15 +2225,20 @@ function batchControls(view,tools,blocks,job){
   badge.textContent=name||(name===''?'未设置模型':'模型未知');
   badge.title=name?'当前模型 · '+name:badge.textContent;
  }
- const toggle=button(tools.rail,'批量分析',()=>{job.open=!job.open;box.hidden=!job.open;view.display(false);refresh()});
+ const toggle=button(tools.rail,'批量分析',()=>{job.open=!job.open;box.hidden=!job.open;view.display(false);refresh(false)});
  toggle.className='batchToggle';const caption=tools.icon(toggle,'M13 2 4 14h7l-1 8 10-13h-8l1-7Z');view.box=box;view.toggle=toggle;
  const choices=add(box,'div','','choices'),actions=add(box,'div','','actions'),checks=[];
- const all=button(actions,'全选',()=>{
+ const filters=add(actions,'div','','filters');
+ const all=button(filters,'全选',()=>{
   const available=checks.filter(x=>!x.input.disabled);
   const on=available.some(x=>!x.input.checked);
   for(const x of available)x.input.checked=on;
   select();
  },'all');
+ const filter=add(filters,'label'),wrong=add(filter,'input');
+ wrong.type='checkbox';filter.append('仅错题');filter.title='只分析所选题型中答错的题，不含未答题。';
+ wrong.onchange=()=>{job.message='';refresh(false)};
+ const matches=row=>!wrong.checked||row.result==='错误';
  view.syncChoices=groups=>{
   const previous=new Map(checks.map(x=>[x.name,x]));checks.length=0;
   for(const {name} of groups){
@@ -2152,42 +2266,64 @@ function batchControls(view,tools,blocks,job){
   if(report===view)refresh();
  });
  const progress=add(actions,'div','','progress'),track=add(progress,'div','','track'),fill=add(track,'div','','fill'),counter=add(progress,'span');
- const clock=add(progress,'time');
+ const clock=add(progress,'time'),usage=add(progress,'span','','batchUsage');
  const elapsedSeconds=()=>((performance.now()-job.started)/1000).toFixed(1);
  view.updateClock=()=>{if(!box.hidden&&job.running)clock.textContent=`耗时 ${elapsedSeconds()} 秒`};
  progress.setAttribute('role','progressbar');progress.setAttribute('aria-label','分析进度');
  const start=button(actions,'开始分析',()=>{if(job.running)job.controller.abort();else run()},'go');
  function select(){job.names=new Set(checks.filter(x=>x.input.checked&&!x.input.disabled).map(x=>x.name));job.message='';refresh()}
  function queue(){
-  return {rows:view.rows.filter(r=>job.names.has(view.categories.get(r.c))&&mounted.get(r.c)?.canBatch()).sort((a,b)=>a.n-b.n)};
+  return {rows:view.rows.filter(r=>matches(r)&&job.names.has(view.categories.get(r.c))&&mounted.get(r.c)?.canBatch()).sort((a,b)=>a.n-b.n)};
  }
- function refresh(){
-  showModel();
+ function mark(n){
+  const state=mounted.get(view.byNumber.get(n)),analyzed=!!state?.done();
+  const b=view.buttons.get(n);
+  b?.toggleAttribute('data-old-cache',!!state?.hasOldCache());
+  b?.toggleAttribute('data-analyzed',analyzed);
+  view.reviewButtons.get(n)?.toggleAttribute('data-analyzed',analyzed);
+  view.difficultyButtons.get(n)?.toggleAttribute('data-analyzed',analyzed);
+ }
+ function showProgress(){
   const running=!!job.running;
-  const countText=`${job.done}/${job.total}`;
+  const text=running?`批量分析中 ${job.done}/${job.total}`:'批量分析';
+  if(caption.textContent===text&&toggle.classList.contains('running')===running)return;
   toggle.classList.toggle('running',running);
-  caption.textContent=running?`批量分析中 ${countText}`:'批量分析';
+  caption.textContent=text;
   toggle.style.setProperty('--progress',running?job.done/job.total:0);
-  toggle.setAttribute('aria-label',running?`批量分析中 ${countText}`:'批量分析');
+  toggle.setAttribute('aria-label',text);
+ }
+ view.updateProgress=numbers=>{
+  for(const n of numbers)mark(n);
+  if(box.hidden)showProgress();else refresh(false);
+ };
+ function refresh(allMarks=true){
+  showModel();showProgress();
+  if(allMarks)for(const n of view.buttons.keys())mark(n);
   toggle.setAttribute('aria-expanded',String(!box.hidden));
+  if(box.hidden)return;
+  const running=!!job.running;
   // Unfinished includes in-flight requests. Only idle questions may be queued.
-  let available=0,selected=0,complete=0,count=0,pending=0;
+  wrong.disabled=running;
+  let available=0,selected=0,complete=0,count=0,pending=0,empty=0;
   for(const [i,{input,label,name,count:badge}] of checks.entries()){
-   let remaining=0,ready=0,held=0;
+   let remaining=0,ready=0,held=0,matched=0;
    for(const r of view.blocks[i].items){
+    if(!matches(r))continue;
+    matched++;
     const state=mounted.get(r.c);
     if(!state?.done())remaining++;
     if(state?.canBatch())ready++;
     if(state?.hasOldCache())held++;
    }
-   const done=remaining===0;
+   const done=matched>0&&remaining===0;
+   if(!matched)empty++;
    if(done){complete++;job.names.delete(name)}
    // A completion check is visual only. New questions must not be selected implicitly.
-   input.checked=done||job.names.has(name);
+   input.checked=done||(matched>0&&job.names.has(name));
    input.disabled=running||!ready;
    label.classList.toggle('complete',done);
    pending+=held;
-   const text=done?'已完成':held===remaining?'待核对':!running&&!ready?'分析中':`剩 ${running?remaining-held:ready} 题`;
+   const text=!matched?'无错题':done?'已完成':held===remaining?'待核对':!running&&!ready?'分析中':`剩 ${running?remaining-held:ready} 题`;
    if(badge.textContent!==text)badge.textContent=text;
    if(ready){available++;if(input.checked){selected++;count+=ready}}
   }
@@ -2195,6 +2331,7 @@ function batchControls(view,tools,blocks,job){
   all.textContent=available&&selected===available?'取消全选':'全选';
   progress.hidden=!running;info.hidden=running;
   if(running){
+   usage.textContent=job.usageText;
    progress.setAttribute('aria-valuemax',job.total);progress.setAttribute('aria-valuenow',job.done);
    fill.style.transform=`scaleX(${job.done/job.total})`;counter.textContent=`${job.done}/${job.total}`;view.updateClock();
   }
@@ -2202,63 +2339,171 @@ function batchControls(view,tools,blocks,job){
   const label=running?'停止':count?`开始分析 ${count} 题`:'开始分析';
   if(start.textContent!==label)start.textContent=label;
   retryIndex.hidden=running||!paperCache?.indexFailed;
-  info.textContent=job.message||(paperCache?.indexFailed?'未能读取试卷缓存，批量分析可能重复消耗额度。':complete===checks.length?'全部题目已分析。':pending?'跳过 '+pending+' 道待核对的旧缓存。':!available?'正在分析。':count?'':'请选择题型。');
+  info.textContent=job.message||(paperCache?.indexFailed?'未能读取试卷缓存，批量分析可能重复消耗额度。':empty===checks.length?'暂无可识别的错题。':complete+empty===checks.length?(wrong.checked?'错题已全部分析。':'全部题目已分析。'):pending?'跳过 '+pending+' 道待核对的旧缓存。':!available?'正在分析。':count?'':'请选择题型。');
   info.title=!running&&job.message&&job.failureDetails||'';
-  for(const r of view.rows){
-   const state=mounted.get(r.c),analyzed=!!state?.done();
-   view.buttons.get(r.n)?.toggleAttribute('data-old-cache',!!state?.hasOldCache());
-   view.buttons.get(r.n)?.toggleAttribute('data-analyzed',analyzed);
-   view.reviewButtons.get(r.n)?.toggleAttribute('data-analyzed',analyzed);
-  }
  }
- view.updateBatch=refresh;refresh();
+ view.updateBatch=refresh;
  async function run(){
-  const {rows}=queue();if(job.running||!profilesLoaded||!rows.length||report!==view||needsRefresh())return;
+  const rows=queue().rows,profile=profiles.active,web=webPrefs.get(profile)===true;
+  if(job.running||!profilesLoaded||!rows.length||report!==view||needsRefresh())return;
   if(paperCache?.indexFailed&&!confirm('未能读取试卷缓存，可能重复分析已有结果并消耗额度。仍要分析这 '+rows.length+' 题吗？'))return;
-  const controller=new AbortController(),{signal}=controller;
-  const profile=profiles.active;Object.assign(job,{controller,started:performance.now(),running:true,stop:false,web:webPrefs.get(profile)===true,done:0,total:rows.length,message:'准备题目…'});refresh();
+  const controller=new AbortController();
+  const signal=controller.signal;
+  Object.assign(job,{controller,started:performance.now(),running:true,stop:false,web,done:0,total:rows.length,usageText:'',message:'准备题目…'});view.syncModuleBatch();refresh();
   const current=()=>report===view&&solutionKey()===view.path;
   const timer=setInterval(()=>{if(current())report.updateClock()},100);
   const errors=[];let success=0,cursor=0;
-  const valid=r=>current()&&r.c.isConnected&&report.byNumber.get(r.n)===r.c;
+  // Count each transport once, before distributing its answer or validating
+  // individual cards. A failed or cancelled request can still be billable.
+  let batchPrefs,groupCheck,total=0,known=0,unknown=0;
+  function usageText(final){
+   if(!known)return unknown?'本批用量未知':'';
+   const count=total.toLocaleString('zh-CN')+' Tokens';
+   if(unknown)return '已统计 '+count+'（部分请求用量未知）';
+   return (final?'本批共消耗 ':'已消耗 ')+count;
+  }
+  async function transport(message,requestSignal){
+   if(Array.isArray(message.question.questions)){
+    // A stale worker used to silently drop all subquestions. Check locally
+    // before sending any material, even if the native helper is also old.
+    groupCheck??=chrome.runtime.sendMessage({action:'studyPing',checkGroup:true}).catch(()=>null);
+    if(!(await groupCheck)?.grouped)throw Error('扩展后台未更新，请在浏览器中重新加载插件，再刷新试卷。');
+   }
+   requestSignal.throwIfAborted();
+   let result;
+   try{
+    result=await batchRequest(message,requestSignal,batchPrefs);
+    return result;
+   }finally{
+    const count=result?.usage?.total;
+    if(Number.isSafeInteger(count)&&count>=0&&Number.isSafeInteger(total+count)){total+=count;known++}
+    else unknown++;
+    job.usageText=usageText(false);
+    if(current()&&!box.hidden)usage.textContent=job.usageText;
+   }
+  }
+  const onlyWrong=wrong.checked;
+  const valid=r=>{
+   if(!current()||!r.c.isConnected||report.byNumber.get(r.n)!==r.c)return false;
+   if(!onlyWrong)return true;
+   const info=r.c.querySelector('app-solution-overall');
+   return !!info&&questionResult(r.c,info)==='错误';
+  };
+  // Only the very same material element can join two selected questions.
+  const tasks=[],byMaterial=new Map();
+  for(const row of rows){
+   const group=mounted.get(row.c)?.group;
+   if(!group){tasks.push([row]);continue}
+   if(!byMaterial.has(group)){
+    const task=[];tasks.push(task);byMaterial.set(group,task);
+   }
+   byMaterial.get(group).push(row);
+  }
+  function failed(r,e){
+   if(signal.aborted)return;
+   errors.push({n:r.n,text:e.detail||e.message});
+   if((job.web&&/^HTTP (400|404|422)/.test(e.message))||/HTTP (401|403|429)|联网需要|接口已删除|密钥|本机助手|重新加载插件/.test(e.message))job.stop=true;
+  }
   async function worker(){
-   while(!signal.aborted&&!job.stop&&cursor<rows.length){
+   while(!signal.aborted&&!job.stop&&cursor<tasks.length){
     if(needsRefresh(null,true)){job.stop=true;break}
-    const r=rows[cursor++];
-    if(!valid(r)){job.stop=true;break}
-
-    try{
-     if(mounted.get(r.c)?.canBatch()){
-      await prepareBatchImages(r.c,signal);
-      if(signal.aborted||job.stop||!valid(r)){job.stop=true;break}
-
-      const state=mounted.get(r.c);if(!state)throw Error('题目尚未加载完整');
-      if(await state.batch(profile,job.web,signal))success++;
-     }
-    }catch(e){
-     if(signal.aborted)break;
-     errors.push({n:r.n,text:e.message});
-     if((job.web&&/^HTTP (400|404|422)/.test(e.message))||/HTTP (401|403|429)|联网需要|接口已删除|密钥|本机助手/.test(e.message))job.stop=true;
+    const task=tasks[cursor++];
+    const ready=[];
+    for(const r of task){
+     if(signal.aborted||job.stop||!valid(r)){job.stop=true;return}
+     if(!mounted.get(r.c)?.canBatch())continue;
+     try{await prepareBatchImages(r.c,signal);ready.push(r)}
+     catch(e){failed(r,e)}
     }
-    job.done++;
-    if(current())report.updateBatch();
+    while(ready.length&&!signal.aborted&&!job.stop){
+     if(!ready.every(valid)){job.stop=true;return}
+     const items=materialRequest(ready,profile,job.web,signal,failed,transport);
+     await Promise.all(items.map(async item=>{
+      try{if(await item.state.batch(profile,job.web,signal,{...item.prepared,transport}))success++}
+      catch(e){failed(item.row,e)}
+     }));
+    }
+    if(signal.aborted)return;
+    job.done+=task.length;
+    if(current())refreshCacheMarks();
    }
   }
   try{
-   const [concurrency]=await Promise.all([studyBatch.load(),profileReady]);
-   await Promise.all(Array.from({length:Math.min(concurrency,rows.length)},worker));
+   const [concurrency,prefs]=await Promise.all([studyBatch.load(),studyPrompts.request('batch'),profileReady]);
+   batchPrefs=prefs;
+   await Promise.all(Array.from({length:Math.min(concurrency,tasks.length)},worker));
   }catch(e){
-   if(!needsRefresh(e))throw e;
+   if(!needsRefresh(e))failed(rows[0],e);
    job.stop=true;
   }finally{
-   clearInterval(timer);job.running=false;job.controller=null;
+   clearInterval(timer);job.running=false;job.controller=null;view.syncModuleBatch();
    errors.sort((a,b)=>a.n-b.n);
    job.failureDetails=errors.map(e=>'第 '+e.n+' 题 · '+e.text).join('\n');
    const elapsed=elapsedSeconds();
-   job.message=(signal.aborted||job.stop?'已停止 · ':'')+`成功 ${success} 题 · 耗时 ${elapsed} 秒`+(errors.length?` · 失败 ${errors.length} 题（${errors.map(e=>e.n).join('、')}）${errors[0].text}`:'');
+   job.usageText=usageText(true);
+   job.message=[onlyWrong?'仅错题':'',signal.aborted||job.stop?'已停止':'',`成功 ${success} 题`,`耗时 ${elapsed} 秒`,job.usageText,
+    errors.length?`失败 ${errors.length} 题（${errors.map(e=>e.n).join('、')}）${errors[0].text}`:''].filter(Boolean).join(' · ');
    if(current())report.updateBatch();
   }
  }
+}
+// Consume one request's worth of rows. Recheck eligibility after loading images
+// or waiting on a previous chunk, so a manual analysis is never sent twice.
+function materialRequest(ready,profile,web,signal,failed,transport=batchRequest){
+ const items=[];
+ let shared,question,images;
+ while(ready.length){
+  const row=ready[0],state=mounted.get(row.c);
+  if(!state?.canBatch()){ready.shift();continue}
+  if(!items.length&&ready.length===1){ready.shift();return [{row,state}]}
+  try{
+   if(!shared){
+    const group=state.group;
+    if(!group){ready.shift();return [{row,state}]}
+    images=[];
+    const material=readModule(group,()=>getMaterial(group,images));
+    shared={group,material,images:images.slice()};
+    question={material,questions:[],references:[]};
+   }
+   if(state.group!==shared.group)break;
+   const media=[],payload=extract(row.c,state.stem,media,shared);
+   const reference=fenbiReference(row.c,payload);
+   const {material,...part}=payload;
+   part.number=row.n;
+   const own=media.slice(shared.images.length);
+   // Stay within the helper's text and image limits. Split before dispatch,
+   // never retry an already billed request automatically.
+   if(items.length&&(images.length+own.length>16||
+      JSON.stringify({material,questions:[...question.questions,part]}).length>24000))break;
+   question.questions.push(part);
+   if(reference)question.references.push({number:row.n,...reference});
+   for(const img of own)images.push({...img,number:row.n});
+   items.push({row,state,prepared:{payload,media,reference}});
+  }catch(e){failed(row,e)}
+  ready.shift();
+ }
+ if(items.length<2)return items;
+ // Share only the transport. Each card runs its normal validation, rendering,
+ // cache write and follow-ups with its own local question and image labels.
+ let pending;
+ async function dispatch(){
+  const start=performance.now();
+  const result=await transport({action:'analyze',profile,web,question,images},signal);
+  const groupTime=((performance.now()-start)/1000).toFixed(1)+' 秒';
+  return {...result,groupTime,groupSize:items.length};
+ }
+ async function send(number){
+  const result=await (pending??=dispatch());
+  if(result.error)return result;
+  const lessons=result.lesson?.lessons;
+  if(!Array.isArray(lessons))return {...result,error:'未收到分题解析，请重新运行安装脚本，在浏览器中重新加载插件并刷新试卷。'};
+  const matches=lessons.filter(x=>x?.number===number||x?.number===String(number));
+  if(matches.length!==1)return {...result,error:matches.length?'模型返回了重复题号，请单题分析。':'模型漏答本题，请单题分析。'};
+  const {number:ignored,...lesson}=matches[0];
+  return {...result,lesson};
+ }
+ for(const item of items)item.prepared.send=send;
+ return items;
 }
 async function prepareBatchImages(card,signal){
  const group=groupFor(card),nodes=[card.querySelector('.question-choice-container'),...(group?materialNodes(group):[])];
@@ -2272,6 +2517,138 @@ async function prepareBatchImages(card,signal){
   catch{}finally{if(loading===null)img.removeAttribute('loading');else img.setAttribute('loading',loading);clearTimeout(timer);signal.removeEventListener('abort',release)}
  }));
 }
+// Mark just the paired replacements so Fenbi's own structural edits still trigger a scan.
+const moduleSlots=new WeakMap();
+function moduleSwap(record){
+ if(record.addedNodes.length!==1||record.removedNodes.length!==1)return false;
+ const a=record.addedNodes[0],b=record.removedNodes[0];
+ return moduleSlots.get(a)===b||moduleSlots.get(b)===a;
+}
+function parkUnit(node,slot){
+ // Removing a subtree collapses live ranges to its former parent. Re-anchor our
+ // ink and material highlights to the same text nodes in the detached tree.
+ const anchors=[];
+ function remember(range){
+  if(!range.collapsed&&node.contains(range.startContainer)&&node.contains(range.endContainer))
+   anchors.push([range,range.startContainer,range.startOffset,range.endContainer,range.endOffset]);
+ }
+ for(const card of node.matches('.ti-container')?[node]:node.querySelectorAll('.ti-container')){
+  const state=mounted.get(card);
+  for(const mark of state?.notes?.items||[])remember(mark.range);
+  for(const range of state?.evidence?.ranges||[])remember(range);
+ }
+ node.replaceWith(slot);
+ for(const [range,start,a,end,b] of anchors){
+  if(start.length>=a&&end.length>=b){range.setStart(start,a);range.setEnd(end,b)}
+ }
+}
+const moduleHidden='data-fs-lite-module-hidden';
+function modulePages(view){
+ const hidden=new Set(),parked=new Map(),units=new Map();
+ let pager,next,active,destination;
+ function attach(node){
+  const slot=parked.get(node);if(!slot)return;
+  parked.delete(node);
+  // Never insert an old question into a replacement paper or move a node Fenbi reclaimed.
+  if(node.parentNode)slot.remove();
+  else if(slot.parentNode)slot.replaceWith(node);
+ }
+ function attachAll(){for(const node of parked.keys())attach(node)}
+ function detachInactive(){
+  if(view.job.running||view!==report)return;
+  for(const node of hidden){
+   if(!node.isConnected||node.querySelector('iframe,object,embed,video,audio'))continue;
+   const slot=document.createComment('fenbi-study-module');
+   moduleSlots.set(slot,node);parked.set(node,slot);parkUnit(node,slot);
+  }
+ }
+ // Scans and preference changes need the full native tree, but never await here.
+ view.withPaper=read=>{
+  if(!parked.size)return read();
+  attachAll();
+  try{return read()}finally{detachInactive()}
+ };
+ // Batch extraction also needs live image and material nodes across async work.
+ view.syncModuleBatch=()=>view.job.running?attachAll():detachInactive();
+ function clearPage(){
+  attachAll();
+  for(const node of hidden)node.removeAttribute(moduleHidden);
+  hidden.clear();pager?.host.remove();active=null;view.visibleRows=view.rows;
+ }
+ function index(){
+  units.clear();
+  if(!pagePrefs.moduleOnly||view.blocks.length<2||view.blocks.some(b=>b.name==='全部题目'))return;
+  // Prefer a complete chapter or shared-material wrapper. Never hide a mixed wrapper.
+  const owners=new Map();
+  for(const {c} of view.rows){
+   const name=view.categories.get(c);
+   for(let el=c.parentElement;el&&el!==document.body;el=el.parentElement){
+    if(!el.matches('.resizable-container,.questions-container,.tis-container > *'))continue;
+    owners.set(el,owners.has(el)&&owners.get(el)!==name?null:name);
+   }
+  }
+  for(const {c} of view.rows){
+   const name=view.categories.get(c);let unit=c;
+   for(let el=c.parentElement;el&&el!==document.body;el=el.parentElement)if(owners.get(el)===name)unit=el;
+   units.set(unit,name);
+  }
+  for(const heading of document.querySelectorAll('.tis-container > .chapter-container')){
+   if(heading.querySelector('.ti-container'))continue;
+   const name=major(stable(heading).split(/[（(]/)[0].replace(/\s/g,''));
+   if(view.blocks.some(b=>b.name===name))units.set(heading,name);
+  }
+ }
+ function show(card,rebuild=false){
+  if(rebuild){attachAll();index()}
+  const name=units.size?view.categories.get(card)||view.blocks[0].name:null;
+  if(!rebuild&&name===active)return;
+  if(!name){clearPage();destination=null;return}
+  active=name;
+  const i=view.blocks.findIndex(b=>b.name===name);
+  view.visibleRows=view.blocks[i].items;
+  for(const node of hidden)if(!units.has(node)||units.get(node)===name){attach(node);node.removeAttribute(moduleHidden);hidden.delete(node)}
+  for(const [node,owner] of units)if(owner!==name&&!hidden.has(node)){node.setAttribute(moduleHidden,'');hidden.add(node)}
+  detachInactive();
+  const following=view.blocks[i+1];destination=following?.items[0];
+  if(!following){pager?.host.remove();return}
+  if(!pager){
+   pager=root('fenbi-study-pager');
+   next=button(pager.shadow,'',()=>{if(destination)view.jump(destination)},'nextModule');
+  }
+  next.textContent='下一模块 · '+following.name+' →';
+  let end=view.visibleRows.at(-1).c;
+  while(end.parentElement&&!units.has(end))end=end.parentElement;
+  if(end.nextElementSibling!==pager.host)end.after(pager.host);
+ }
+ view.resetModules=()=>{
+  const card=view.byNumber.get(view.selected)||view.rows[0].c;
+  const restore=active||pagePrefs.moduleOnly?holdReadingPosition(card,card):null;
+  show(card,true);view.watchLayout();restore?.();track();
+ };
+ view.switchModule=card=>{
+  if(!active||active===view.categories.get(card))return;
+  show(card);view.watchLayout();
+ };
+ view.clearModules=clearPage;
+ show(view.rows[0].c,true);
+}
+// innerText must see the native layout even for an off-module batch question.
+// Restore the hidden wrapper synchronously before yielding to the browser.
+function readModule(node,read){
+ const wrapper=pagePrefs.moduleOnly&&node.closest(`[${moduleHidden}]`);
+ if(!wrapper)return read();
+ if(!wrapper.isConnected)return withPaper(()=>{
+  if(!wrapper.isConnected)throw Error('题目已切换，请刷新页面。');
+  return readModule(node,read);
+ });
+ wrapper.removeAttribute(moduleHidden);
+ try{return read()}finally{wrapper.setAttribute(moduleHidden,'')}
+}
+function resumeNearby(){
+ if(!report?.nearby||!pagePrefs.autoOpenAI)return;
+ for(const card of report.nearby.keys())report.queueRestore(card);
+ for(const card of report.warm)if(mounted.get(card)?.deferred())report.queueRestore(card);
+}
 // Only automatic reads wait here. Clicking a question always opens it directly.
 function autoRestores(view,nearby){
  const queue=new Set();
@@ -2282,17 +2659,20 @@ function autoRestores(view,nearby){
  function next(){
   frame=0;
   if(scrolling||report!==view)return;
+  if(!prefsReady||!pagePrefs.autoOpenAI){queue.clear();return}
   while(queue.size){
    const selected=view.byNumber.get(view.selected);
    const card=queue.has(selected)?selected:queue.values().next().value;
    queue.delete(card);
    const state=mounted.get(card);
-   if(!state||!nearby.has(card))continue;
+   if(!state)continue;
+   const inRange=()=>nearby.has(card)||(state.deferred()&&view.warm.has(card));
+   if(!inRange())continue;
    // Siblings share the material. A hidden sibling can wait until selected.
    const current=state.group&&materialSelection.get(state.group);
    if(current&&current!==state)continue;
    const work=state.restoreNearby(()=>{
-    if(report!==view||!nearby.has(card))return false;
+    if(report!==view||!pagePrefs.autoOpenAI||!inRange())return false;
     if(!scrolling)return true;
     // A read may finish during a new fling. Delay image extraction and
     // layout until scrolling stops. An explicit open bypasses this guard.
@@ -2331,7 +2711,7 @@ function responsiveNav(view,nav,compact,toolbox){
   const edges=[card.querySelector('.title'),card.querySelector('.question-choice-container')]
    .map(el=>el?.getBoundingClientRect()).filter(r=>r?.width&&r.height).map(r=>r.right);
   const edge=edges.length?Math.max(...edges):card.getBoundingClientRect().right;
-  toolbox.align(Math.floor(document.documentElement.clientWidth-edge));
+  if(toolbox.align(Math.floor(document.documentElement.clientWidth-edge)))view.reposition();
  };
  function measure(){
   frame=0;if(report!==view)return;
@@ -2340,14 +2720,14 @@ function responsiveNav(view,nav,compact,toolbox){
    const rect=el.getBoundingClientRect();
    if(rect.width&&rect.height){left=Math.min(left,rect.left)}
   }
-  const current=nearCard?.isConnected?nearCard:view.rows[0]?.c;nearCard=null;view.alignTools(current);
+  const current=nearCard?.isConnected&&nearby.has(nearCard)?nearCard:view.visibleRows[0]?.c;nearCard=null;view.alignTools(current);
   if(!Number.isFinite(left))left=0;
   const width=left>=38?Math.min(52,Math.floor(left)):52;
   if(rail!==width){rail=width;nav.style.setProperty('--rail',rail+'px')}
   const next=left>=48?'wide':left>=38?'slim':left>=29?'tab':'edge';
   if(next===mode)return;
   mode=next;peek=false;render();
-  if(view.job.running)view.updateBatch();
+  if(view.job.running&&view.job.open)view.updateBatch(false);
  }
  function scheduleFit(){if(!frame)frame=requestAnimationFrame(measure)}
  // Include nearby cards so normal scrolling needs no full-paper geometry pass.
@@ -2381,19 +2761,23 @@ function responsiveNav(view,nav,compact,toolbox){
  const pending=new Set();let geometryDirty=false;
  // Track crossings of the viewport centre instead of reading every nearby
  // card's geometry every few scroll events. Keep jump selection until moved.
- let centerObserver,centerHeight=-1;
+ let centerObserver,centerHeight=-1,lastFollow=-Infinity;
  function watchCenter(){
   const height=document.documentElement.clientHeight;
   if(centerObserver&&height===centerHeight)return;
-  centerObserver?.disconnect();centerHeight=height;
+  centerObserver?.disconnect();centerHeight=height;watchPreview(height);
   const inset=Math.max(0,Math.floor(height/2)-1);
   centerObserver=new IntersectionObserver(entries=>{
    if(report!==view||view.jumpAnchor)return;
+   // During fast scrolling skip intermediate selections. settled() always tracks the final card.
+   const now=performance.now();
+   if(scrolling&&now-lastFollow<80)return;
    for(const entry of entries)if(entry.isIntersecting){
-    const row=view.rowByCard.get(entry.target);if(row)view.select(row.n);
+    const row=view.rowByCard.get(entry.target);
+    if(row&&row.n!==view.selected){lastFollow=now;view.select(row.n);break}
    }
   },{rootMargin:`-${inset}px 0px`});
-  for(const {c} of view.rows)centerObserver.observe(c);
+  for(const {c} of view.visibleRows)centerObserver.observe(c);
  }
  view.watchCenter=watchCenter;
  view.settle=()=>{
@@ -2419,16 +2803,37 @@ function responsiveNav(view,nav,compact,toolbox){
   }
   if(changed){geometryDirty=true;if(!scrolling){view.settle();track()}}
  },{rootMargin:'450px 0px'});
+ // Pre-render completed batch answers up to two viewports away. Disk reads
+ // and live annotations stay confined to the smaller proximity window.
+ const warm=new Set();
+ let preview;
+ function watchPreview(height){
+  preview?.disconnect();warm.clear();
+  preview=new IntersectionObserver(entries=>{
+   if(report!==view)return;
+   for(const e of entries){
+    if(e.isIntersecting){
+     warm.add(e.target);
+     if(mounted.get(e.target)?.deferred())view.queueRestore(e.target);
+    }else warm.delete(e.target);
+   }
+  },{rootMargin:`${height*2}px 0px`});
+  for(const {c} of view.visibleRows)preview.observe(c);
+ }
+ view.warm=warm;
  view.nearby=nearby;
  view.watchLayout=()=>{
   proximity.disconnect();view.rowByCard=new Map(view.rows.map(r=>[r.c,r]));
-  for(const c of nearby.keys())if(!view.rowByCard.has(c))nearby.delete(c);
-  for(const {c} of view.rows)proximity.observe(c);
+  const visible=new Set(view.visibleRows.map(r=>r.c));
+  for(const c of nearby.keys())if(!visible.has(c)){
+   nearby.delete(c);pending.delete(c);mounted.get(c)?.syncVisuals();
+  }
+  for(const {c} of view.visibleRows)proximity.observe(c);
   centerHeight=-1;watchCenter();
-  if(nearby.size)watchNearby();
+  watchNearby();
  };
  view.fit=scheduleFit;
- view.stopLayout=()=>{restores.stop();centerObserver?.disconnect();proximity.disconnect();observer.disconnect();positions.disconnect();cancelAnimationFrame(frame)};
+ view.stopLayout=()=>{restores.stop();centerObserver?.disconnect();proximity.disconnect();preview?.disconnect();observer.disconnect();positions.disconnect();cancelAnimationFrame(frame)};
  view.hidePeek=()=>{if(peek){peek=false;render()}};
  view.toggleNav=()=>{
   if(mode==='wide'||mode==='slim'){
@@ -2443,7 +2848,10 @@ function responsiveNav(view,nav,compact,toolbox){
  view.watchLayout();
 }
 function clear(){
+ cancelAnimationFrame(cacheFrame);cacheFrame=0;changedNumbers.clear();
  paperCache=null;
+ report?.clearModules();
+ report?.insights?.dispose();
  report?.cachePanel?.dispose();
  report?.stopLayout();report?.job.controller?.abort();report?.host.remove();report=undefined;
  syncCards([],new Set());
@@ -2467,7 +2875,8 @@ function canOpenCachedPaper(view,item){
  }
  return true;
 }
-function scan(){
+function scan(){withPaper(scanPaper)}
+function scanPaper(){
  const path=solutionKey();
  const active=isSolutionPage();
  syncPage(active);
@@ -2486,13 +2895,15 @@ function scan(){
  for(const r of rows){
   const old=mounted.get(r.c),stem=r.c.querySelector(stemSel);r.text=stable(stem);
   const before=report?.byNumber.get(r.n);
-  if(old)placeAction(r.c,old.action.host);
+  if(old){placeAction(r.c,old.action.host);old.refreshComparison?.()}
   if(old&&before===r.c&&old.stem===stem&&old.text===r.text&&old.group===groupFor(r.c)&&old.matches()&&old.action.host.isConnected&&(!old.panel||old.panel.host.isConnected)&&old.parts.every(e=>e.isConnected))keep.add(r.c);
  }
  if(report?.host.isConnected&&rows.length===report.rows.length&&keep.size===rows.length&&rows.every((r,i)=>r.n===report.rows[i].n&&r.result===report.rows[i].result&&categories.get(r.c)===report.categories.get(r.c))){
   markTimes(rows,categories,report.buttons);
-  const changed=rows.some((r,i)=>r.t!==report.rows[i].t||r.rate!==report.rows[i].rate);
-  report.rows=rows;report.exam=exam;report.blocks=blocks;report.fit();if(changed)report.refreshReview();return;
+  const changed=exam.total!==report.exam.total||rows.some((r,i)=>r.t!==report.rows[i].t||r.rate!==report.rows[i].rate||r.topic!==report.rows[i].topic);
+  report.rows=rows;report.exam=exam;report.blocks=blocks;
+  for(const r of rows)report.rowByCard.set(r.c,r);
+  report.fit();if(changed)report.refreshReview();return;
  }
  // Fenbi progressively inserts questions and replaces stems. Keep the open panel,
  // its controls and the active batch alive while refreshing this same paper.
@@ -2502,19 +2913,34 @@ function scan(){
  if(report){
   Object.assign(report,{rows,blocks,exam,categories,byNumber});
   if(!report.host.isConnected)document.body.append(report.host);
-  report.syncChoices(blocks);report.syncChart();report.watchLayout();report.refreshReview();report.updateBatch();track();return;
+  report.syncChoices(blocks);report.syncChart();report.resetModules();report.refreshReview();report.updateBatch();track();return;
  }
  const {host,shadow}=root('fenbi-study-lite');
  const nav=add(shadow,'nav'),panel=add(shadow,'aside','','panel'),header=add(panel,'header'),heading=add(header,'strong','批量分析');
  nav.setAttribute('aria-label','题号导航');
  const job={open:false,names:new Set()};
- const view=report={host,shadow,job,blocks,exam,path,rows,categories,details:panel,buttons:new Map(),reviewButtons:new Map(),byNumber};
+ const view=report={host,shadow,job,blocks,exam,path,rows,categories,details:panel,buttons:new Map(),reviewButtons:new Map(),difficultyButtons:new Map(),byNumber};
+ view.insights=studyPaperReview.create({
+  view,header,add,button,modelBadge,mathText,statsControls,session:()=>paperCache,paperTitle,cacheDigest,cacheIdentity,
+  groupFor,materialNodes,level:r=>studyDifficulty.level(r.rate,difficulty),
+  question:card=>stableCacheKey(questionKey(card.querySelector(stemSel),groupFor(card))),
+  loadMath:async()=>{
+   if(globalThis.katex)return;
+   try{await (mathModule??=import(chrome.runtime.getURL('vendor/katex.min.js')))}
+   catch{mathModule=null}
+  },active:()=>report===view&&solutionKey()===view.path,
+  target:r=>studyTiming.limit(targets,view.categories.get(r.c)),
+  profile:()=>profilesLoaded?profiles.list.find(p=>p.id===profiles.active):null,
+  send:(profile,review,signal)=>batchRequest({action:'review',profile,review},signal)
+ });
  const toolbox=mountLiteToolbox(shadow);
+ const layout=view.layout=mountLitePanel(panel,header);
  const cacheButton=button(toolbox.rail,'试卷缓存',()=>{
   const open=!panel.querySelector('.cacheList');close();if(!open)return;
   if(needsRefresh())return;
   heading.textContent='试卷与练习';cacheButton.setAttribute('aria-expanded','true');
   const list=add(panel,'div','','cacheList');
+  layout.open('cache');
   view.cachePanel=studyCache.manager(list,{
    path:view.path,number:()=>view.selected,canOpen:item=>canOpenCachedPaper(view,item),
    notice:()=>paperCache.disabled?'自动缓存已关闭，开启后可恢复分析。':paperCache.error,
@@ -2528,41 +2954,31 @@ function scan(){
  toolbox.icon(cacheButton,'M3 6h7l2 2h9v12H3zM3 6V4h7l2 2h7v2M7 12h10M7 16h6');
  cacheButton.setAttribute('aria-expanded','false');
  const reviewButton=button(toolbox.rail,'整体复盘',()=>{
-  const open=!panel.querySelector('.review');job.open=false;view.box.hidden=true;view.display(open);view.updateBatch();
+  const open=!panel.querySelector('.review');job.open=false;view.box.hidden=true;view.display(open);view.updateBatch(false);
  },'reviewToggle');toolbox.icon(reviewButton,'M3 3v17h18M7 15v-4m5 4V5m5 10V8');reviewButton.setAttribute('aria-expanded','false');
  view.display=open=>{
   view.closeModels();
   view.cachePanel?.dispose();view.cachePanel=null;
   panel.querySelector('.cacheList')?.remove();cacheButton.setAttribute('aria-expanded','false');
-  view.reviewButtons.clear();panel.querySelector('.review')?.remove();panel.scrollTop=0;panel.removeAttribute('style');
+  view.reviewButtons.clear();view.difficultyButtons.clear();panel.querySelector('.review')?.remove();view.box.scrollTop=0;
   heading.textContent=open?'整体复盘':'批量分析';reviewButton.setAttribute('aria-expanded',String(open));
+  view.insights.setVisible(open);
   if(open)drawReview(add(panel,'div','','review'),view,view.rows,view.blocks,view.exam);
+  layout.open(open?'review':job.open?'batch':null);
  };
  view.refreshReview=()=>{
   const review=panel.querySelector('.review');if(!review)return;
-  const scroll=panel.scrollTop;view.reviewButtons.clear();
+  const scroll=review.scrollTop;view.reviewButtons.clear();
   const content=document.createDocumentFragment();
   drawReview(content,view,view.rows,view.blocks,view.exam);
-  review.replaceChildren(content);panel.scrollTop=scroll;
+  review.replaceChildren(content);review.scrollTop=scroll;
  };
- function close(){job.open=false;view.box.hidden=true;view.display(false);view.updateBatch()}
+ function close(){job.open=false;view.box.hidden=true;view.display(false);view.updateBatch(false)}
  view.dismiss=()=>{toolbox.dismiss();if(job.open||panel.querySelector('.review,.cacheList,.modelList'))close();view.hidePeek()};
  nav.addEventListener('click',e=>{if(!e.target.closest('button'))view.dismiss()});
  button(header,'×',close,'close').setAttribute('aria-label','关闭');
- function clampPanel(x,y){
-  panel.style.left=Math.max(4,Math.min(x,innerWidth-panel.offsetWidth-8))+'px';
-  panel.style.top=Math.max(6,Math.min(y,innerHeight-panel.offsetHeight-6))+'px';
-  panel.style.right='auto';
- }
- header.onpointerdown=e=>{
-  if(e.button||e.target.closest('button'))return;
-  const rect=panel.getBoundingClientRect(),dx=e.clientX-rect.left,dy=e.clientY-rect.top;
-  header.setPointerCapture(e.pointerId);
-  header.onpointermove=ev=>clampPanel(ev.clientX-dx,ev.clientY-dy);
-  header.onlostpointercapture=()=>{header.onpointermove=null};
- };
  shadow.addEventListener('click',e=>{if(e.target.closest('.kit .handle,.kit .blocks,.kit .shape,.kit .cube,.kit .notes')&&(job.open||panel.querySelector('.review,.cacheList,.modelList')))close()},true);
- view.reposition=()=>{if(panel.style.left)clampPanel(panel.offsetLeft,panel.offsetTop)};
+ view.reposition=layout.fit;
  shadow.addEventListener('keydown',e=>{if(e.key==='Escape')view.dismiss()});
  batchControls(view,toolbox,blocks,job);
  modelControls(view,toolbox,heading,close);
@@ -2573,8 +2989,10 @@ function scan(){
  view.select=(n,reveal=true)=>{
   if(view.selected===n)return;
   if(reveal)view.reveal(n);
-  view.reviewButtons.get(view.selected)?.removeAttribute('aria-current');
-  view.reviewButtons.get(n)?.setAttribute('aria-current','true');
+  for(const index of [view.reviewButtons,view.difficultyButtons]){
+   index.get(view.selected)?.removeAttribute('aria-current');
+   index.get(n)?.setAttribute('aria-current','true');
+  }
   const previous=view.byNumber.get(view.selected);
   view.buttons.get(view.selected)?.removeAttribute('aria-current');view.selected=n;
   view.cachePanel?.select(n);
@@ -2590,10 +3008,12 @@ function scan(){
   if(rect.top<top)chart.scrollTop-=top-rect.top;
   else if(rect.bottom>bounds.bottom)chart.scrollTop+=rect.bottom-bounds.bottom;
  };
- view.jump=(row,fromNav=false)=>{
-  close();mounted.get(row.c)?.expand();
+ view.jump=(row,source)=>{
+  if(source!=='review')close();
+  view.switchModule(row.c);
+  if(pagePrefs.autoOpenAI)mounted.get(row.c)?.expand();
   row.c.scrollIntoView({block:row.c.offsetHeight>innerHeight*.8?'start':'center',inline:'nearest',behavior:'instant'});if(row.c.getBoundingClientRect().top<65)window.scrollBy({top:row.c.getBoundingClientRect().top-80,behavior:'instant'});
-  view.select(row.n,!fromNav);view.hidePeek();
+  view.select(row.n,source!=='nav');view.hidePeek();
   // Keep the clicked row selected even when the page ends before it can center.
   view.jumpAnchor={card:row.c,top:row.c.getBoundingClientRect().top};
  };
@@ -2604,7 +3024,7 @@ function scan(){
    const heading=add(content,'div',name,'category');
    for(const row of items){
     headings.set(row.n,heading);
-    const b=button(content,String(row.n),()=>view.jump(row,true));
+    const b=button(content,String(row.n),()=>view.jump(row,'nav'));
     b.dataset.result=row.result;view.buttons.set(row.n,b);
     if(view.selected===row.n)b.setAttribute('aria-current','true');
    }
@@ -2614,7 +3034,7 @@ function scan(){
  };
  view.syncChart();
  const compact=button(nav,'',()=>{close();view.toggleNav()},'compact');
- view.updateBatch();document.body.append(host);responsiveNav(view,nav,compact,toolbox);track();
+ view.updateBatch();document.body.append(host);modulePages(view);responsiveNav(view,nav,compact,toolbox);track();
 }
 let frame=0;
 function track(){
@@ -2642,13 +3062,38 @@ function settled(){
  if(remaining>1){settleTimer=setTimeout(settled,remaining);return}
  settleTimer=0;scrolling=false;report?.settle();track();
 }
-let scheduled=false;
-function schedule(){
+// Coalesce text-only updates. Any structural change in the same window wins.
+const figureCards=new Set();
+function updateFigures(){
+ if(!report?.host.isConnected||report.path!==solutionKey())return false;
+ const updates=[];
+ for(const card of figureCards){
+  const row=report.rowByCard.get(card),info=card.querySelector('app-solution-overall');
+  if(!row||!info||!card.isConnected||questionResult(card,info)!==row.result)return false;
+  const t=timeValue(stable(info.querySelector('.answer-time'))),rate=siteRate(info);
+  if(row.t!==t||row.rate!==rate)updates.push({row,t,rate});
+ }
+ let timing=false;
+ for(const {row,t,rate} of updates){
+  row.rate=rate;
+  if(row.t===t)continue;
+  row.t=t;timing=true;
+  markTime(row,report.categories,report.buttons,true);
+ }
+ if(timing)for(const block of report.blocks)blockTimes(block);
+ if(updates.length)report.refreshReview();
+ return true;
+}
+let scheduled=false,fullScan=false;
+function schedule(local=false){
+ if(local!==true)fullScan=true;
  if(scheduled)return;scheduled=true;
  const path=report?.path,last=performance.now()+850;
  function run(){
   if(scrolling&&path===solutionKey()&&performance.now()<last){setTimeout(run,125);return}
-  scheduled=false;scan();
+  const full=fullScan;scheduled=fullScan=false;
+  const handled=!full&&updateFigures();figureCards.clear();
+  if(!handled)scan();
  }
  setTimeout(run,125);
 }
@@ -2668,9 +3113,12 @@ function studyMutation(r,el){
 }
 const observer=new MutationObserver(records=>{
  if(!report&&!isSolutionPage())return;
- if(report?.path!==solutionKey()||records.some(r=>{
+ if(report?.path!==solutionKey()){schedule();return}
+ if(fullScan)return;
+ const structural=records.some(r=>{
   const el=r.target.nodeType===1?r.target:r.target.parentElement;
-  if(studyMutation(r,el))return false;
+  if(moduleSwap(r)||studyMutation(r,el))return false;
+  if([...r.removedNodes].some(node=>moduleSlots.has(node)))return true;
   // Folded discussions, video and explanations are read on demand. Their
   // contents don't affect the index. Still catch replaced sections and cards.
   if(el?.closest('.title-right,[id^="section-solution-"],[id^="section-discussion-"],[id^="section-note-"],[id^="section-video-"]'))return false;
@@ -2681,11 +3129,24 @@ const observer=new MutationObserver(records=>{
    const state=mounted.get(el.closest('.ti-container'));
    if(state&&!state.fingerprint)return false;
   }
+  if(el?.closest('app-solution-overall .correct-rate,app-solution-overall .answer-time')&&
+     (r.type==='characterData'||[...r.addedNodes,...r.removedNodes].every(n=>n.nodeType===3))){
+   const card=el.closest('.ti-container');
+   if(report.rowByCard.has(card)){figureCards.add(card);return false}
+  }
   if(el?.closest('.ti-container,.chapter-container,.chapter-card,.material-content,app-materials,app-material'))return true;
   return [...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1&&(n.matches('.ti-container,.chapter-container,.chapter-card,fenbi-study-lite')||n.querySelector('.ti-container,.chapter-container,.chapter-card')));
- }))schedule();
+ });
+ if(structural||figureCards.size)schedule(!structural);
 });
 observer.observe(document.body,{childList:true,subtree:true,characterData:true});
+// Make the destination visible before the native answer card scrolls to it.
+window.addEventListener('click',e=>{
+ if(!pagePrefs.moduleOnly||!report)return;
+ const target=e.target.closest?.('app-answer-card .answer-btn');
+ const card=target&&report.byNumber.get(Number(stable(target)));
+ if(card)report.switchModule(card);
+},true);
 // Outside the closed shadow root, internal clicks are retargeted to the host.
 window.addEventListener('click',e=>{
  if(report&&!e.composedPath().includes(report.host))report.dismiss();

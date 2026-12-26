@@ -30,7 +30,7 @@ const studyCache=(()=>{
   if((failure||!result||result.error)&&expired(failure||result?.error)){
    if(!await verify())throw Error(refreshMessage);
    // Retry reads once. Never replay a write or deletion automatically.
-   if(retry&&['cacheRead','cacheIndex','cacheList','cacheInfo'].includes(action))return send(action,params,false);
+   if(retry&&['cacheRead','cacheReviewRead','cacheIndex','cacheList','cacheInfo'].includes(action))return send(action,params,false);
    throw Error('缓存连接刚刚恢复，请重试。');
   }
   if(!result||result.error)throw Error(result?.error||'无法连接缓存助手，请重新加载插件。');
@@ -45,7 +45,7 @@ const studyCache=(()=>{
   const result=await send('cacheList',{path});
   const items=new Map();
   for(let page=result,offset=0;;){
-   if(!Array.isArray(page.papers))throw Error('请运行 Setup.cmd 更新缓存助手。');
+   if(!Array.isArray(page.papers))throw Error('请运行安装脚本更新缓存助手。');
    for(const item of page.papers)items.set(item.id,item);
    offset+=page.papers.length;
    if(!page.papers.length||offset>=page.total)break;
@@ -125,9 +125,9 @@ const studyCache=(()=>{
      row.setAttribute('aria-current','page');
      node(meta,'span','paperHere','当前');
     }
-    node(meta,'span','paperCount',item.count+' 题');
+    node(meta,'span','paperCount',item.count?item.count+' 题'+(item.hasReview?' · 复盘':''):item.hasReview?'整卷复盘':'0 题');
     const date=new Date(item.updated);
-    if(item.count&&Number.isFinite(+date)){
+    if((item.count||item.hasReview)&&Number.isFinite(+date)){
      const digits=n=>String(n).padStart(2,'0');
      const stamp=date.getFullYear()+'-'+digits(date.getMonth()+1)+'-'+digits(date.getDate())+' '+digits(date.getHours())+':'+digits(date.getMinutes());
      node(meta,'time','',stamp).dateTime=date.toISOString();
@@ -176,7 +176,7 @@ const studyCache=(()=>{
    },
    rename:(item,name)=>change('cacheRename',item,name),
    remove:item=>{
-    if(confirm('删除「'+(item.title||'无法读取的试卷')+'」的全部分析、追问和演示缓存？此操作无法撤销，笔记会保留。'))change('cacheDelete',item);
+    if(confirm('删除「'+(item.title||'无法读取的试卷')+'」的全部分析、追问、演示和复盘缓存？此操作无法撤销，笔记会保留。'))change('cacheDelete',item);
    }
   };
   function select(n){
@@ -215,7 +215,7 @@ const studyCache=(()=>{
     data=result;show();
     if(!background||status.className==='paperStatus error')status.textContent='';
     status.className='paperStatus';
-    if(!data.entries)status.textContent='请运行 Setup.cmd 更新本机助手，才能查看文件和重命名。';
+    if(!data.entries)status.textContent='请运行安装脚本更新本机助手，才能查看文件和重命名。';
    }catch(e){
     if(!stopped&&request===revision)failed(e);
    }finally{

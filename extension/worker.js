@@ -1,8 +1,20 @@
+const hostOffline='本机助手未连接。请运行安装脚本，重新加载扩展并刷新页面。';
 function solutionSender(url){
  if(!url)return false;
  const {origin,pathname}=new URL(url);
- return origin==='https://spa.fenbi.com'&&(pathname.startsWith('/ti/exam/solution/')||/^\/ti\/view\/questions\/solution\/?$/.test(pathname));
+ return origin==='https://spa.fenbi.com'&&(pathname.startsWith('/ti/exam/solution/')||/^\/ti\/view\/questions\/(?:solution|key\/[\w~-]+)\/?$/.test(pathname));
 }
+// Same-document navigation can leave sender.url pointing at the previous paper.
+// Use it only to screen senders, then ask the originating document for its route.
+async function currentSolution({url:source,tab,documentId}){
+ if(!documentId||tab?.id==null)return;
+ if(!solutionSender(source)&&!source?.startsWith('https://spa.fenbi.com/ti/exam/exercise/'))return;
+ try{
+  const url=await chrome.tabs.sendMessage(tab.id,{action:'studySolutionURL'},{documentId});
+  if(solutionSender(url))return url;
+ }catch{/* The document was closed or replaced. */}
+}
+const notSolution='当前页面未进入试卷解析，请在解析页重试。';
 function settingsSender(url){
  return ['settings.html','settings.html#cache','settings.html#models'].some(path=>chrome.runtime.getURL(path)===url);
 }
@@ -11,8 +23,13 @@ function settingsSender(url){
 function cacheAddress(raw,path){
  const u=new URL(raw),params=new URLSearchParams();
  if(!solutionSender(raw)||u.username||u.password)return;
- const route=u.pathname.replace(/\/$/,'');
- if(route==='/ti/view/questions/solution'){
+ let route=u.pathname.replace(/\/$/,'');
+ if(route.startsWith('/ti/view/questions/key/')){
+  const ids=u.searchParams.getAll('questionId');
+  route='/ti/view/questions/solution';
+  if(ids.length!==1||!/^\d{1,20}$/.test(ids[0])||path!==route+'?'+ids[0])return;
+  params.set('questionIds',ids[0]);
+ }else if(route==='/ti/view/questions/solution'){
   const ids=u.searchParams.get('questionIds')||'';
   if(path!==u.pathname+'?'+ids||!/^[\w~-]+(?:,[\w~-]+)*$/.test(ids))return;
   params.set('questionIds',ids);
@@ -22,28 +39,31 @@ function cacheAddress(raw,path){
  if(category&&/^\d{1,16}$/.test(category))params.set('examcatid',category);
  return u.origin+route+(params.size?'?'+params:'');
 }
-async function cacheMessage(m,s){
+async function cacheMessage(m,url){
  const {action}=m,request={action};
  if(action==='cacheList'){
   request.offset=String(m.offset||0);
-  if(!m.offset&&m.path)request.url=cacheAddress(s.url,m.path);
+  if(!m.offset&&m.path)request.url=cacheAddress(url,m.path);
  }else if(action==='cacheRename'||action==='cacheDelete'){
   if(!/^[a-f0-9]{32}$/.test(m.id)||typeof m.ifTitle!=='string')return {error:'请刷新试卷缓存后重试。'};
   request.id=m.id;request.ifTitle=m.ifTitle;
   if(action==='cacheRename')request.title=m.title;
  }else if(action!=='cacheClear'&&action!=='cacheInfo'){
-  if(action!=='cacheRemoveAnswer'&&(await chrome.storage.local.get('analysisCache')).analysisCache===false)return {disabled:true};
-  request.url=cacheAddress(s.url,m.path);
+  if(action!=='cacheRemoveAnswer'&&action!=='cacheReviewRemove'&&(await chrome.storage.local.get('analysisCache')).analysisCache===false)return {disabled:true};
+  request.url=cacheAddress(url,m.path);
+  if(!request.url&&action==='cacheIndex'&&new URL(url).pathname.startsWith('/ti/view/questions/key/'))return {disabled:true};
   if(!request.url)return {error:'当前链接无法定位试卷，未使用缓存。'};
-  if(action!=='cacheIndex')Object.assign(request,{number:String(m.number),digest:m.digest});
-  if(action==='cacheWrite'||action==='cacheRemoveAnswer')request.ifVersion=m.ifVersion;
-  if(action==='cacheWrite')Object.assign(request,{title:m.title,record:m.record});
+  if(action!=='cacheIndex'&&!action.startsWith('cacheReview'))Object.assign(request,{number:String(m.number),digest:m.digest});
+  if(['cacheWrite','cacheRemoveAnswer','cacheReviewWrite','cacheReviewRemove'].includes(action))request.ifVersion=m.ifVersion;
+  if(action==='cacheWrite'||action==='cacheReviewWrite')Object.assign(request,{title:m.title,record:m.record});
  }
  const result=await chrome.runtime.sendNativeMessage('com.fenbi.study.lite',request);
  // Older helpers answer unknown actions with the model settings screen.
- if(!result||'profile' in result||'hasKey' in result)return {error:'请先运行 Setup.cmd 更新缓存助手。'};
+ if(!result||'profile' in result||'hasKey' in result)return {error:'请先运行安装脚本更新缓存助手。'};
  if(result?.ok&&action==='cacheRename'){
   await chrome.storage.local.set({cacheRenamed:crypto.randomUUID()});
+ }else if(result?.ok&&action==='cacheReviewRemove'){
+  await chrome.storage.local.set({cacheRemoved:{id:result.id,review:true,rev:crypto.randomUUID()}});
  }else if(result?.ok&&action==='cacheRemoveAnswer'){
   await chrome.storage.local.set({cacheRemoved:{id:result.id,number:request.number,rev:crypto.randomUUID()}});
  }else if(result?.ok&&(action==='cacheDelete'||action==='cacheClear')){
@@ -54,11 +74,16 @@ async function cacheMessage(m,s){
 let pendingCache=Promise.resolve();
 chrome.runtime.onMessage.addListener((m,s,reply)=>{
  if(s.id!==chrome.runtime.id)return;
- const allowed=settingsSender(s.url)?['cacheInfo','cacheClear']:
-  solutionSender(s.url)?['cacheList','cacheIndex','cacheRead','cacheWrite','cacheRemoveAnswer','cacheRename','cacheDelete']:[];
+ const settings=settingsSender(s.url);
+ const allowed=settings?['cacheInfo','cacheClear']:
+  ['cacheList','cacheIndex','cacheRead','cacheWrite','cacheRemoveAnswer','cacheReviewRead','cacheReviewWrite','cacheReviewRemove','cacheRename','cacheDelete'];
  if(!allowed.includes(m?.action))return;
+ const source=settings?s.url:currentSolution(s);
  // A clear operation must wait for pending writes from all open tabs.
- pendingCache=pendingCache.then(()=>cacheMessage(m,s)).then(reply,()=>reply({error:'缓存助手未连接，请运行 Setup.cmd 后重试。'})).catch(()=>{});
+ pendingCache=pendingCache.then(async()=>{
+  const url=await source;
+  return url?cacheMessage(m,url):{error:notSolution};
+ }).then(reply,()=>reply({error:'缓存助手未连接，请运行安装脚本后重试。'})).catch(()=>{});
  return true;
 });
 async function openLibrary(){
@@ -76,10 +101,15 @@ async function openLibrary(){
 chrome.action.onClicked.addListener(openLibrary);
 chrome.runtime.onMessage.addListener((m,s,reply)=>{
  if(s.id!==chrome.runtime.id)return;
- const modelOnly=m.action==='batchModel';
- if(modelOnly){
-  if(!solutionSender(s.url)||!/^(default|[a-f0-9]{32})$/.test(m.profile))return;
- }else if(!settingsSender(s.url)||!['status','save','erase','test'].includes(m.action))return;
+ if(m?.action==='batchModel'){
+  if(!/^(default|[a-f0-9]{32})$/.test(m.profile))return;
+  currentSolution(s).then(url=>url?modelRequest(m,true,reply):reply({error:notSolution}));
+  return true;
+ }
+ if(!settingsSender(s.url)||!['status','save','erase','test'].includes(m?.action))return;
+ return modelRequest(m,false,reply);
+});
+function modelRequest(m,modelOnly,reply){
  const message=modelOnly?{action:'status',profile:m.profile}:m;
  const port=chrome.runtime.connectNative('com.fenbi.study.lite');let done=false;
  port.onMessage.addListener(r=>{
@@ -87,28 +117,37 @@ chrome.runtime.onMessage.addListener((m,s,reply)=>{
   reply(modelOnly?{model:r.error?null:r.model||'',ready:!!(!r.error&&r.profile===message.profile&&r.model&&r.hasKey)}:r);
   port.disconnect();
  });
- port.onDisconnect.addListener(()=>{const err=chrome.runtime.lastError;if(!done)reply({error:'本机助手未连接。请运行 Setup.cmd，再重试。'})});
+ port.onDisconnect.addListener(()=>{const err=chrome.runtime.lastError;if(!done)reply({error:hostOffline})});
  // Older helpers must not interpret a named profile as the default one.
  const named=message.profile&&message.profile!=='default';
  port.postMessage(named?{...message,action:'profile/'+message.action}:message);return true;
-});
+}
 chrome.runtime.onConnect.addListener(client=>{
- if(client.name!=='study-batch'||client.sender?.id!==chrome.runtime.id||!solutionSender(client.sender?.url))return;
+ if(client.name!=='study-batch'||client.sender?.id!==chrome.runtime.id)return;
  const controller=new AbortController(),{signal}=controller;
  let native,received=false;
  client.onDisconnect.addListener(()=>{controller.abort();native?.disconnect()});
  function reply(data){if(!signal.aborted)client.postMessage(data)}
  client.onMessage.addListener(async m=>{
-  if(received||m.action!=='analyze')return;
+  if(received||!['analyze','review'].includes(m?.action))return;
   received=true;
   try{
-   const pictures=m.images?await prepareImages(m.images,signal,client.sender.documentId,m.question?.animation===true):[];
+   if(!await currentSolution(client.sender))return reply({error:notSolution});
+   if(signal.aborted)return;
+   const review=m.action==='review';
+   const pictures=!review&&m.images?await prepareImages(m.images,signal,client.sender.documentId,m.question?.animation===true):[];
    if(signal.aborted)return;
    native=chrome.runtime.connectNative('com.fenbi.study.lite');
-   native.onMessage.addListener(result=>{reply(result);native.disconnect()});
-   native.onDisconnect.addListener(()=>{void chrome.runtime.lastError;reply({error:'本机助手未连接。请运行 Setup.cmd，再重试。'})});
-   const action=m.profile&&m.profile!=='default'?'profile/analyze':'analyze';
-   native.postMessage({action,profile:m.profile,web:m.web===true,question:m.question,pictures});
+   const grouped=Array.isArray(m.question?.questions);
+   native.onMessage.addListener(result=>{
+    reply((grouped||review||m.prompts)&&result?.hasKey!==undefined?{error:'请运行新版安装脚本更新本机助手后重试。'}:result);
+    native.disconnect();
+   });
+   native.onDisconnect.addListener(()=>{void chrome.runtime.lastError;reply({error:hostOffline})});
+   const action=(m.profile&&m.profile!=='default'?'profile/':'')+(m.prompts?'custom/':'')+(review?'review':grouped?'analyzeGroup':'analyze');
+   const request={action,profile:m.profile};
+   if(m.prompts)request.prompts=m.prompts;
+   native.postMessage(review?{...request,review:m.review}:{...request,web:m.web===true,question:m.question,pictures});
   }catch(e){reply({error:e.message})}
  });
 });
@@ -143,7 +182,7 @@ async function prepareImages(list,signal,doc,interactive=false){
  const images=new Array(list.length);let total=0,cursor=0;
  async function next(){
   while(cursor<list.length){
-   const index=cursor++,{label,src,formula}=list[index];
+   const index=cursor++,{label,src,formula,number}=list[index];
    signal?.throwIfAborted();
    if(!/^(材料|题干|[A-Z]项)图\d+$/.test(label))throw Error('配图标记异常。');
    if(!/^data:image\/(png|jpeg|webp|gif);base64,/i.test(src)&&!['https://fb.fbstatic.cn','https://fb.fenbike.cn'].includes(new URL(src).origin))throw Error(label+'的来源暂不支持（'+(new URL(src).hostname||new URL(src).protocol)+'），未发送本题。');
@@ -151,6 +190,7 @@ async function prepareImages(list,signal,doc,interactive=false){
     const {bytes,data}=await encodeImage(src,signal,doc);
     total+=bytes;if(total>6000000)throw Error();
     images[index]={label,formula:formula===true,data};
+    if(Number.isSafeInteger(number)&&number>0)images[index].number=number;
    }catch{throw Error(label+'读取失败或图片过大。请检查粉笔图片权限及网络，刷新后重试。本题未发送。')}
   }
  }
@@ -243,21 +283,26 @@ async function openTool(url,area,tabId){
  }
  await rememberPopup(created);
 }
+const settingsSections=new Map([['openSettings',''],['openCacheSettings','#cache'],['openModelSettings','#models']]);
 chrome.runtime.onMessage.addListener((m,s,reply)=>{
  if(s.id!==chrome.runtime.id)return;
  const quick=s.url===chrome.runtime.getURL('notes.html?add=1');
  if((quick||s.url===chrome.runtime.getURL('notes.html'))&&(quick?['notesList','notesWrite']:['notesList','notesBatch','notesWrite','notesDelete']).includes(m?.action)){
-  chrome.runtime.sendNativeMessage('com.fenbi.study.lite',m).then(reply,()=>reply({error:'笔记助手未连接，请运行 Setup.cmd。'}));return true;
+  chrome.runtime.sendNativeMessage('com.fenbi.study.lite',m).then(reply,()=>reply({error:'笔记助手未连接，请运行安装脚本。'}));return true;
  }
- if(!solutionSender(s.url))return;
- if(m?.action==='studyPing'){reply({ok:true});return}
- if(['openSettings','openCacheSettings','openModelSettings'].includes(m?.action)){
-  const section={openSettings:'',openCacheSettings:'#cache',openModelSettings:'#models'}[m.action];
-  chrome.tabs.create({url:chrome.runtime.getURL('settings.html'+section)}).then(()=>reply({ok:true}),()=>reply({ok:false}));return true;
+ if(m?.action!=='studyPing'&&!settingsSections.has(m?.action)&&!toolPages.has(m?.action))return;
+ currentSolution(s).then(url=>url?openSolutionTool(m,s,reply):reply({error:notSolution}));
+ return true;
+});
+function openSolutionTool(m,s,reply){
+ if(m.action==='studyPing'){reply(m.checkGroup?{ok:true,grouped:true}:{ok:true});return}
+ if(settingsSections.has(m.action)){
+  const section=settingsSections.get(m.action);
+  chrome.tabs.create({url:chrome.runtime.getURL('settings.html'+section)}).then(()=>reply({ok:true}),()=>reply({ok:false}));return;
  }
  const file=toolPages.get(m?.action);
  if(!file)return;
  const url=chrome.runtime.getURL(file);
  if(!openingTools.has(url))openingTools.set(url,openTool(url,m,s.tab.id).finally(()=>openingTools.delete(url)));
- openingTools.get(url).then(()=>reply({ok:true}),()=>reply({ok:false}));return true;
-});
+ openingTools.get(url).then(()=>reply({ok:true}),()=>reply({ok:false}));
+}

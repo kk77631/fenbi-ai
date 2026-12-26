@@ -1,6 +1,7 @@
 (async()=>{
 'use strict';
 const $=s=>document.querySelector(s);
+$('#version').textContent='v'+chrome.runtime.getManifest().version;
 function setupPaging(){
  const input=$('#pageSize'),status=$('#pageStatus'),summary=$('#pageValue');
  function show(){
@@ -36,7 +37,7 @@ async function setupCache(){
  function message(text,error=false){out.textContent=text;out.className=error?'bad':''}
  async function update(clearAll=false){
   if(busy)return;
-  if(clearAll&&!confirm('清空全部试卷的分析、追问和演示缓存？笔记和接口设置会保留。'))return;
+  if(clearAll&&!confirm('清空全部试卷的分析、追问、演示和复盘缓存？笔记和接口设置会保留。'))return;
   busy=clear.disabled=refresh.disabled=true;message('正在读取…');
   try{
    if(clearAll)await studyCache.send('cacheClear');
@@ -67,11 +68,11 @@ async function setupCache(){
 }
 setupCache();
 async function setupPage(){
- const keys=['hideTimer','sourceAtTop','hideAnswerCard','foldSolution'],out=$('#sourceStatus');
+ const keys=['hideTimer','sourceAtTop','hideAnswerCard','foldSolution','autoOpenAI','moduleOnly'],out=$('#sourceStatus');
  let prefs;
  try{prefs=await chrome.storage.local.get(keys)}catch{out.textContent='读取页面设置失败，请刷新后重试。';return}
  for(const key of keys){
-  const field=$('#'+key);field.checked=key==='hideTimer'?studyReading.hideTimer(prefs[key]):prefs[key]!==false;field.disabled=false;
+  const field=$('#'+key);field.checked=key==='hideTimer'?studyReading.hideTimer(prefs[key]):key==='moduleOnly'?prefs[key]===true:prefs[key]!==false;field.disabled=false;
   field.onchange=async()=>{
    field.disabled=true;out.textContent='';
    try{await chrome.storage.local.set({[key]:field.checked})}
@@ -100,6 +101,88 @@ async function setupReading(){
  reset.onclick=()=>save(studyReading.normalize());
 }
 setupReading();
+function setupPrompts(){
+ const {items,names,key,books,normalize,current,presets,unique,edit,write}=studyPrompts;
+ const section=$('#prompts'),find=s=>section.querySelector(s);
+ const picker=find('select'),title=find('.versionTitle'),input=find('textarea'),status=find('output');
+ const create=find('.newVersion'),remove=find('.deleteVersion'),cancel=find('.cancelVersion'),reset=find('.defaultVersion'),submit=find('.save');
+ let active='single',saving=false,ready=false;
+ const tabs=new Map(),saved={},draft={};
+ const dirty=n=>ready&&(draft[n].create||draft[n].title!==saved[n].active||draft[n].text.trim()!==current(n,saved[n]).text);
+ const custom=n=>saved[n].custom.some(v=>v.title===saved[n].active);
+ function resetDraft(n){draft[n]={...current(n,saved[n])}}
+ function update(message,error=false){
+  const busy=!ready||saving,changed=dirty(active),adding=draft[active]?.create;
+  title.disabled=input.disabled=busy;submit.disabled=busy||!changed;
+  create.disabled=picker.disabled=busy||changed;
+  remove.hidden=!ready||adding||!custom(active);remove.disabled=busy||changed;
+  cancel.hidden=!changed;cancel.disabled=busy;
+  reset.hidden=changed;reset.disabled=busy||saved[active].active==='默认';
+  status.className=error?'bad':'';status.textContent=message??(changed?(adding?'另存为新版本':'尚未保存'):'');
+  for(const [name,b] of tabs){b.disabled=saving;b.textContent=items[name][0]+(dirty(name)?' ·':'');b.setAttribute('aria-pressed',String(name===active))}
+ }
+ function select(name,message,error=false){
+  active=name;picker.replaceChildren();
+  if(ready){
+   const book=saved[name];
+   for(const v of [...presets(name),...book.custom])picker.add(new Option(v.title,v.title));
+   picker.value=book.active;
+   title.value=draft[name].title;input.value=draft[name].text;
+  }
+  input.setAttribute('aria-label',items[name][0]+'提示词');update(ready?message:'读取中…',error);
+ }
+ for(const name of names){
+  const tab=document.createElement('button');tab.onclick=()=>select(name);
+  find('.modes').append(tab);tabs.set(name,tab);
+ }
+ picker.onchange=()=>commit(()=>({...saved[active],active:picker.value}),'已切换');
+ create.onclick=()=>{
+  draft[active]={create:true,title:'',text:input.value};select(active);title.focus();
+ };
+ remove.onclick=()=>{
+  const book=saved[active];
+  if(confirm(`删除「${book.active}」并切回默认？`))commit(()=>({active:'默认',custom:book.custom.filter(v=>v.title!==book.active)}),'已删除');
+ };
+ title.oninput=input.oninput=()=>{
+  const d=draft[active];d.title=title.value;d.text=input.value;
+  if(!d.create&&!custom(active)&&dirty(active)){
+   d.create=true;
+   if(d.title===saved[active].active)title.value=d.title=unique(saved[active]);
+  }
+  update();
+ };
+ cancel.onclick=()=>{resetDraft(active);select(active)};
+ reset.onclick=()=>commit(()=>({...saved[active],active:'默认'}),'已恢复默认');
+ submit.onclick=()=>commit(()=>{
+  if(!input.value.trim())throw Error('请填写提示词。');
+  return edit(active,saved[active],title.value,input.value,draft[active].create);
+ },'已保存');
+ async function commit(make,message){
+  if(!ready||saving)return;
+  saving=true;update('保存中…');let error=false;
+  try{saved[active]=await write(active,make());resetDraft(active)}
+  catch(e){message=e.message||'保存失败';error=true}
+  finally{saving=false;select(active,message,error)}
+ }
+ chrome.storage.onChanged.addListener((changes,area)=>{
+  if(area!=='local'||!ready)return;
+  for(const n of names){
+   const change=changes[key(n)];if(!change||saving&&n===active)continue;
+   const keep=dirty(n);saved[n]=normalize(n,change.newValue);
+   if(!keep)resetDraft(n);
+   else if(draft[n].title!==saved[n].active)draft[n].create=true;
+   if(n===active)select(n,keep?'已保留草稿':undefined);
+  }
+ });
+ window.addEventListener('beforeunload',e=>{
+  if(saving||names.some(dirty)){e.preventDefault();e.returnValue=true}
+ });
+ select(active);
+ books(names).then(all=>{
+  Object.assign(saved,all);for(const n of names)resetDraft(n);ready=true;select(active);
+ }).catch(()=>update('读取失败，请刷新后重试。',true));
+}
+setupPrompts();
 async function setupModels(){
  if(location.hash==='#models'){
   const section=$('#models').closest('details');section.open=true;section.scrollIntoView({block:'start'});
@@ -120,33 +203,69 @@ async function setupModels(){
   secret.placeholder=locked?'已加密保存，清除配置后可重新填写':'请填写密钥';
   $('#keyState').textContent=locked?'已锁定':'';
  }
+ function searchType(){
+  return /^deepseek-(?:v[\d.]+-)?flash/i.test(model.value.trim())?'deepseek_web_search':'web_search';
+ }
+ let autoTool=false;
+ function showParams(data){
+  web.checked=!!data.tools?.length;
+  const tool=data.tools?.[0];
+  autoTool=tool?.type===searchType()&&Object.keys(tool).length===1;
+  params.value=Object.keys(data).length?JSON.stringify(data,null,2):'';
+  params.rows=Math.max(4,Math.min(10,params.value.split('\n').length));
+ }
  function parameters(){
   let data;try{data=JSON.parse(params.value.trim()||'{}')}catch{throw Error('JSON 格式有误，请检查双引号、逗号和括号。')}
   if(!data||Array.isArray(data)||typeof data!=='object')throw Error('参数需要写成 JSON 对象。');
-  const reserved=/^(model|messages|input|instructions|tools|tool_choice|stream|stream_options|response_format|store|background|api[_-]?key|authorization|headers|__proto__|constructor|prototype)$/i;
+  const reserved=/^(model|messages|input|instructions|tool_choice|stream|stream_options|response_format|store|background|api[_-]?key|authorization|headers|__proto__|constructor|prototype)$/i;
   for(const k of Object.keys(data))if(reserved.test(k)||!k.trim())throw Error(`参数 ${k} 由插件管理，请从 JSON 中移除。`);
+  if(Object.keys(data).some(k=>/^tools$/i.test(k)&&k!=='tools'))throw Error('请用小写 tools。');
+  if('tools' in data){
+   if(!Array.isArray(data.tools)||data.tools.length>1||data.tools.length===1&&!['web_search','web_search_preview','deepseek_web_search'].includes(data.tools[0]?.type))
+    throw Error('tools 只支持一种联网搜索工具。可删除此项后勾选「联网搜索」自动填写。');
+   if(!data.tools.length)delete data.tools;
+  }
   if('text' in data&&(!data.text||typeof data.text!=='object'||Array.isArray(data.text)||'format' in data.text))throw Error('text 须为对象，text.format 由插件管理。');
   return data;
  }
- function request(){
-  const extra=parameters();let u;try{u=new URL(url.value)}catch{throw Error('请填写有效的 API 地址。')}
+ function request(extra=parameters()){
+  let u;try{u=new URL(url.value)}catch{throw Error('请填写有效的 API 地址。')}
   if(u.username||u.password||u.hash||!['https:','http:'].includes(u.protocol))throw Error('请使用 HTTP 或 HTTPS 地址，地址中不能包含账户信息或片段。');
   if([...u.searchParams.keys()].some(k=>/^(key|api[_-]?key|access_token|token|authorization)$/i.test(k)))throw Error('请将密钥放在 API Key 输入框中。');
   const path=u.pathname.replace(/\/+$/,''),base=/\/v1$/i.test(path)||(!path&&u.hostname==='api.deepseek.com');
-  const resp=format.value==='responses'||format.value==='auto'&&(/\/responses$/i.test(path)||base&&web.checked);
-  if(web.checked&&!resp)throw Error('联网需要 Responses 格式及对应的请求地址。');
+  const tool=extra.tools?.[0].type,needsResponses=!!tool&&tool!=='deepseek_web_search';
+  const resp=format.value==='responses'||format.value==='auto'&&(/\/responses$/i.test(path)||base&&needsResponses);
+  if(needsResponses&&u.hostname==='api.deepseek.com'&&searchType()==='deepseek_web_search')
+   throw Error('DeepSeek Flash 请用 deepseek_web_search。');
+  if(needsResponses&&!resp)throw Error('此搜索工具需要 Responses 格式及对应的请求地址。');
   if(base)u.pathname=path+(resp?'/responses':'/chat/completions');
   const data={model:model.value.trim()||'〈模型 ID〉',store:false,...extra};
   const prompt='〈插件按题型生成的提示词〉',input='〈本题内容及可用的粉笔参考〉';
-  if(resp){data.instructions=prompt;data.input=input;if(web.checked)data.tools=[{type:'web_search'}];else data.text={...data.text,format:{type:'json_object'}}}
-  else{data.messages=[{role:'system',content:prompt},{role:'user',content:input}];data.response_format={type:'json_object'}}
+  if(resp){data.instructions=prompt;data.input=input;if(!tool)data.text={...data.text,format:{type:'json_object'}}}
+  else{data.messages=[{role:'system',content:prompt},{role:'user',content:input}];if(!tool)data.response_format={type:'json_object'}}
   return {extra,preview:`POST ${u.href}\nContent-Type: application/json\nAuthorization: Bearer ••••••••\n\n${JSON.stringify(data,null,2)}`};
  }
- function preview(){
+ function preview(target){
   $('#httpWarning').hidden=!/^http:/i.test(url.value.trim());
   const hint=$('#paramHint');hint.className='';
-  try{$('#requestPreview').textContent=request().preview;hint.textContent='可留空。配置在本机加密保存。请勿填入密钥。'}
-  catch(e){$('#requestPreview').textContent='请先修正配置。';hint.className='bad';hint.textContent=e.message}
+  let extra;
+  try{
+   extra=parameters();
+   if(target===web){
+    if(web.checked)extra.tools=[{type:searchType()}];else delete extra.tools;
+    showParams(extra);
+   }else{
+    if(target===params)autoTool=false;
+    if(target===model&&autoTool&&extra.tools&&extra.tools[0].type!==searchType()){
+     extra.tools[0].type=searchType();showParams(extra);
+    }
+    web.checked=!!extra.tools;
+   }
+   $('#requestPreview').textContent=request(extra).preview;hint.textContent='';
+  }catch(e){
+   if(target===web&&!extra)web.checked=!web.checked;
+   $('#requestPreview').textContent='请先修正配置。';hint.className='bad';hint.textContent=e.message;
+  }
  }
  function tabs(){
   const open=!form.hidden;list.replaceChildren();
@@ -178,21 +297,25 @@ async function setupModels(){
  }
  async function send(action,profile,fields={}){
   const r=await chrome.runtime.sendMessage({action,profile,...fields});
+  if(r?.error==='该参数由插件管理：tools')throw Error('请运行新版安装脚本更新本机助手，再重新加载插件。');
   if(!r||r.error)throw studyTokens.error(r?.error||'本机助手未响应',r?.usage);
-  if(r.profile!==profile)throw Error('请先运行新版 Setup.cmd 更新本机助手。');
+  if(r.profile!==profile)throw Error('请先运行新版安装脚本更新本机助手。');
   return r;
  }
  async function show(id){
-  selected=id;ready=false;dirty=false;$('#httpWarning').hidden=true;result.textContent='';form.reset();form.hidden=false;lock(true);form.querySelector('details').open=false;
+  selected=id;ready=false;dirty=false;$('#httpWarning').hidden=true;result.textContent='';form.reset();form.hidden=false;lock(true);secret.placeholder='等待本机助手连接';$('#keyState').textContent='';form.querySelector('details').open=false;
   openedName=name.value=profiles.list.find(p=>p.id===id)?.name||'';url.value=id==='default'?url.defaultValue:'';
   tabs();message('');$('#requestPreview').textContent='';$('#paramHint').textContent='';
   const r=id?await send('status',id):{};
-  web.checked=id?await studyWeb.get(id):false;format.value=r.format||'auto';url.value=r.url||url.value;model.value=r.model||'';
-  params.value=r.parameters&&Object.keys(r.parameters).length?JSON.stringify(r.parameters,null,2):'';
+  format.value=r.format||'auto';url.value=r.url||url.value;model.value=r.model||'';
+  const extra={...r.parameters};
+  // Convert the per-profile checkbox in the editor only. A test never saves changes.
+  if(id&&!r.jsonSearch&&!extra.tools&&await studyWeb.get(id))extra.tools=[{type:searchType()}];
+  showParams(extra);
   lock(!!r.hasKey||!!r.keyLocked);ready=true;tabs();if(url.value)preview();
   if(r.keyLocked&&!r.hasKey)message('地址与原密钥不匹配，请恢复原地址，或清除配置后重新填写。',true);
  }
- form.oninput=()=>{result.textContent='';dirty=true;$('#activate').hidden=true;message('');preview()};
+ form.oninput=e=>{result.textContent='';dirty=true;$('#activate').hidden=true;message('');preview(e?.target)};
  $('#addProfile').onclick=async()=>{if(dirty&&!confirm('放弃尚未保存的配置修改？'))return;await run(()=>show(''));name.focus()};
  $('#activate').onclick=()=>run(async()=>{
   const r=await send('status',selected);if(!r.hasKey||!r.model)throw Error('请先保存完整配置。');
@@ -201,7 +324,7 @@ async function setupModels(){
  });
  function modelFields(){
   const {extra}=request();
-  const fields={format:format.value,url:url.value.trim(),model:model.value.trim(),parameters:extra};
+  const fields={format:format.value,url:url.value.trim(),model:model.value.trim(),parameters:extra,jsonSearch:true};
   if(!fields.model)throw Error('请填写模型 ID。');
   if(!locked){fields.key=secret.value.trim();if(!fields.key)throw Error('请填写 API Key。')}
   return fields;
@@ -212,9 +335,9 @@ async function setupModels(){
   const tick=()=>{result.textContent='正在测试 · '+elapsed()};tick();const timer=setInterval(tick,200);
   try{
    const fields=modelFields(),id=selected||crypto.randomUUID().replaceAll('-','');
-   const r=await send('test',id,{...fields,web:web.checked});
-   if(r.tested!==true)throw Error('请运行新版 Setup.cmd 更新本机助手。');
-   const search=web.checked?(r.searched?' · 已联网检索':' · 未检测到联网检索'):'';
+   const r=await send('test',id,fields);
+   if(r.tested!==true)throw Error('请运行新版安装脚本更新本机助手。');
+   const search=fields.parameters.tools?(r.searched?' · 已联网检索':' · 未检测到联网检索'):'';
    result.className='';studyTokens.show(result,`请求成功 · ${r.protocol} · ${elapsed()}${search}`,r.usage);
   }catch(e){result.className='bad';result.textContent=`测试失败 · ${elapsed()} · ${e.message}`}
   finally{clearInterval(timer);test.textContent='测试请求'}
@@ -228,7 +351,7 @@ async function setupModels(){
   await latestProfiles();
   lock(true);selected=id;openedName=label;dirty=false;
   const entry=profiles.list.find(p=>p.id===id);if(entry)entry.name=label;else profiles.list.push({id,name:label});
-  profiles.active=id;await studyProfiles.save(profiles);await studyWeb.set(id,web.checked);tabs();preview();message('已保存并设为当前接口。');
+  profiles.active=id;await studyProfiles.save(profiles);await studyWeb.set(id,!!fields.parameters.tools);tabs();preview();message('已保存并设为当前接口。');
  })};
  function clear(remove){return run(async()=>{
   await latestProfiles();
@@ -256,8 +379,8 @@ setupModels();
 
 async function setupBatch(){
  const field=$('#batchConcurrency'),out=$('#batchStatus');
- for(let i=1;i<=10;i++)field.add(new Option(i===1?'1 题 · 逐题分析':i===3?'3 题 · 默认':i+' 题',String(i)));
- function render(n){field.value=String(n);$('#batchValue').textContent=n===1?'逐题分析':`并发 ${n} 题`}
+ for(let i=1;i<=10;i++)field.add(new Option(i===1?'1 个 · 依次发送':i===3?'3 个 · 默认':i+' 个',String(i)));
+ function render(n){field.value=String(n);$('#batchValue').textContent=n===1?'依次发送':`并发 ${n} 个请求`}
  render(await studyBatch.load());field.disabled=false;
  field.onchange=async()=>{
   const n=Number(field.value);field.disabled=true;out.textContent='';
@@ -306,5 +429,44 @@ async function setupTiming(){
  };
 }
 setupTiming();
+
+async function setupDifficulty(){
+ const form=$('#difficulty'),medium=$('#mediumRate'),easy=$('#easyRate'),preview=$('#difficultyPreview');
+ const save=$('#saveDifficulty'),reset=$('#resetDifficulty'),status=$('#difficultyStatus');
+ function summary(v){$('#difficultyValue').textContent=`${v.medium}% / ${v.easy}%`}
+ function check(){
+  const value={medium:medium.valueAsNumber,easy:easy.valueAsNumber};
+  const valid=studyDifficulty.valid(value);
+  save.disabled=preview.hidden=!valid;
+  status.className=valid?'':'bad';
+  status.textContent=valid?'':'两个起点须大于 0 且不超过 100，中等起点须低于简单起点。';
+  if(!valid)return;
+  preview.replaceChildren();
+  const ranges=studyDifficulty.ranges(value);
+  for(const name of ['简单','中等','较难']){
+   const label=document.createElement('b'),range=document.createElement('span');
+   label.textContent=name;range.textContent=ranges[name];preview.append(label,range);
+  }
+  return value;
+ }
+ function fill(value){medium.value=value.medium;easy.value=value.easy;check()}
+ try{
+  const value=await studyDifficulty.load();
+  fill(value);summary(value);medium.disabled=easy.disabled=reset.disabled=false;
+ }catch{status.className='bad';status.textContent='读取难度范围失败，请重新加载插件。';return}
+ form.oninput=check;
+ reset.onclick=()=>{fill(studyDifficulty.defaults);status.textContent='点击「保存范围」后应用默认值。'};
+ form.onsubmit=async e=>{
+  e.preventDefault();
+  const value=check();if(!value)return;
+  for(const el of form.elements)el.disabled=true;
+  try{
+   await chrome.storage.local.set({studyDifficulty:value});
+   summary(value);status.textContent='已保存，整体复盘已同步更新。';
+  }catch{status.className='bad';status.textContent='保存失败，请重试。'}
+  finally{for(const el of form.elements)el.disabled=false}
+ };
+}
+setupDifficulty();
 
 })();

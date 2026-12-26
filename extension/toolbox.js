@@ -8,6 +8,108 @@ async function liteRailPreference(key,value){
   await chrome.storage.local.set({[key]:value});
  }catch{/* The rail still works locally until the page is refreshed. */}
 }
+// The panels reuse one element. Keep only their geometry in local storage.
+function mountLitePanel(panel,header){
+ const layouts=new Map(),margin=8,clamp=(v,lo,hi)=>Math.min(Math.max(v,lo),hi);
+ let active,drag;
+ const key=name=>'litePanel.'+name;
+ function bounds(){
+  const edge=parseFloat(getComputedStyle(panel).getPropertyValue('--tools-offset'))||51;
+  return {right:document.documentElement.clientWidth-edge,bottom:document.documentElement.clientHeight-margin};
+ }
+ function place(p){
+  const s=panel.style;
+  if(!p){
+   s.left=s.right=s.top=s.width=s.height=s.maxHeight='';
+   return;
+  }
+  s.left=p.x+'px';s.top=p.y+'px';s.right='auto';
+  s.width=p.w?p.w+'px':'';
+  s.height=p.h?p.h+'px':'';
+  // Cache results and batch progress can grow after the panel has opened.
+  s.maxHeight=p.h?'none':'min(var(--limit,77vh),calc(100vh - '+(p.y+margin)+'px))';
+ }
+ function fit(){
+  if(!active)return;
+  const p=layouts.get(active);
+  if(!p){place(null);return}
+  const {right,bottom}=bounds();
+  const w=p.w&&Math.min(p.w,right-margin),h=p.h&&Math.min(p.h,bottom-margin);
+  place(null);
+  if(w)panel.style.width=w+'px';
+  const x=clamp(p.x,margin,right-(w||panel.offsetWidth));
+  const y=clamp(p.y,margin,bottom-(h||Math.max(150,panel.offsetHeight)));
+  place({x,y,w,h});
+ }
+ function open(name){
+  drag=null;active=name;place(null);
+  if(!name)return;
+  if(layouts.has(name)){fit();return}
+  liteRailPreference(key(name)).then(p=>{
+   if(layouts.has(name))return;
+   const valid=p&&[p.x,p.y].every(Number.isFinite)&&
+    [p.w,p.h].every(v=>v==null||Number.isFinite(v)&&v>0);
+   layouts.set(name,valid?p:null);
+   if(active===name&&!drag)fit();
+  });
+ }
+ function save(p){
+  layouts.set(active,p);
+  liteRailPreference(key(active),p);
+ }
+ panel.tabIndex=-1;
+ header.title='拖动标题栏移动，拖动边框或四角调整大小，双击标题栏复位';
+ function reset(){
+  if(!active)return;
+  drag=null;save(null);place(null);
+ }
+ const resetButton=document.createElement('button');resetButton.type='button';resetButton.className='panelReset';
+ resetButton.title='复位 · 恢复默认位置和宽高';resetButton.setAttribute('aria-label',resetButton.title);
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+ svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('width','18');svg.setAttribute('height','18');svg.setAttribute('aria-hidden','true');
+ const path=document.createElementNS(svg.namespaceURI,'path');
+ path.setAttribute('d','M3 4v6h6 M3.6 9.5a9 9 0 1 1 .8 7');
+ path.setAttribute('stroke-linecap','round');path.setAttribute('stroke','currentColor');path.setAttribute('fill','none');path.setAttribute('stroke-width','1.8');path.setAttribute('stroke-linejoin','round');
+ svg.append(path);resetButton.append(svg);header.append(resetButton);
+ resetButton.onclick=e=>{if(e.isTrusted)reset()};
+ header.ondblclick=e=>{if(!e.target.closest('button'))reset()};
+ function bind(handle,edge){
+  handle.onpointerdown=e=>{
+   if(!active||drag||!e.isPrimary||e.button!==0||e.target.closest('button'))return;
+   e.preventDefault();
+   if(!panel.matches(':focus-within'))panel.focus({preventScroll:true});
+   handle.setPointerCapture(e.pointerId);
+   drag={id:e.pointerId,dx:e.clientX,dy:e.clientY,start:panel.getBoundingClientRect(),
+    fixedWidth:!!panel.style.width,fixedHeight:!!panel.style.height,...bounds()};
+  };
+  handle.onpointermove=e=>{
+   if(!drag||e.pointerId!==drag.id)return;
+   const {start:r,right,bottom}=drag,dx=e.clientX-drag.dx,dy=e.clientY-drag.dy;
+   if(!drag.next&&Math.abs(dx)+Math.abs(dy)<3)return;
+   let x=r.left,y=r.top,w=drag.fixedWidth?r.width:null,h=drag.fixedHeight?r.height:null;
+   if(!edge){
+    x=clamp(x+dx,margin,right-r.width);y=clamp(y+dy,margin,bottom-r.height);
+   }
+   if(edge.includes('w')){x=clamp(x+dx,margin,r.right-Math.min(280,r.width));w=r.right-x}
+   if(edge.includes('e'))w=clamp(r.width+dx,Math.min(280,r.width),right-x);
+   if(edge.includes('n')){y=clamp(y+dy,margin,r.bottom-Math.min(150,r.height));h=r.bottom-y}
+   if(edge.includes('s'))h=clamp(r.height+dy,Math.min(150,r.height),bottom-y);
+   place(drag.next={x,y,w,h});
+  };
+  handle.onlostpointercapture=e=>{
+   if(!drag||drag.id!==e.pointerId)return;
+   if(drag.next)save(drag.next);
+   drag=null;fit();
+  };
+ }
+ bind(header,'');
+ for(const edge of ['n','e','s','w','nw','ne','sw','se']){
+  const grip=document.createElement('div');grip.className='grip '+edge;
+  grip.title='拖动调整大小';grip.setAttribute('aria-hidden','true');
+  panel.append(grip);bind(grip,edge);
+ }
+ return {open,fit};
+}
 function mountLiteToolbox(root){
  const style=document.createElement('style');
  style.textContent=`
@@ -94,5 +196,6 @@ function mountLiteToolbox(root){
   if(rail.classList.contains(layout))return;
   rail.className='kit '+layout;expand(!narrow()&&!manual);
   root.host.style.setProperty('--tools-offset',(gap>=43?51:gap>=27?35:23)+'px');
+  return true;
  }};
 }

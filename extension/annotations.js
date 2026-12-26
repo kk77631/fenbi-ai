@@ -201,7 +201,7 @@ function materialEvidence(parts,material,images,nodes,lesson){
   }
   for(const img of frames)img.toggleAttribute('data-fs-material-focus',on);
  }
- return {show,dispose:()=>show(false),locate(){
+ return {ranges,show,dispose:()=>show(false),locate(){
   const target=locations[next];next=(next+1)%locations.length;
   target.scrollIntoView({block:'nearest',inline:'nearest'});
  }};

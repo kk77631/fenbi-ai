@@ -20,3 +20,5 @@ app-solution-overall [data-fs-lite-overtime] .answer-time::after{content:'超时
 /* On full papers keep the native toggle in its collapsed orientation without
    clicking every solution. Its original state takes over on the first click. */
 .ti-container .result-common-container[data-fs-lite-fold]>.toggle-btn:not(.toggle-btn-active){rotate:180deg}
+
+[data-fs-lite-module-hidden]{display:none!important}
