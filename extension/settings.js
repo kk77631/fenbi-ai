@@ -68,18 +68,24 @@ async function setupCache(){
 }
 setupCache();
 async function setupPage(){
- const keys=['hideTimer','sourceAtTop','hideAnswerCard','foldSolution','autoOpenAI','moduleOnly'],out=$('#sourceStatus');
+ const optIn=['liveQuestionTime','reviewTimeDetails','moduleOnly'];
+ const keys=['hideTimer','sourceAtTop','hideAnswerCard','foldSolution','autoOpenAI',...optIn],out=$('#sourceStatus');
  let prefs;
  try{prefs=await chrome.storage.local.get(keys)}catch{out.textContent='读取页面设置失败，请刷新后重试。';return}
+ function syncClock(){
+  const clock=$('#liveQuestionTime'),hidden=$('#hideTimer').checked;
+  clock.disabled=hidden;clock.parentElement.lastChild.textContent=hidden?'显示单题实时计时（请先关闭隐藏用时）':'显示单题实时计时';
+ }
  for(const key of keys){
-  const field=$('#'+key);field.checked=key==='hideTimer'?studyReading.hideTimer(prefs[key]):key==='moduleOnly'?prefs[key]===true:prefs[key]!==false;field.disabled=false;
+  const field=$('#'+key);field.checked=key==='hideTimer'?studyReading.hideTimer(prefs[key]):optIn.includes(key)?prefs[key]===true:prefs[key]!==false;field.disabled=false;
   field.onchange=async()=>{
    field.disabled=true;out.textContent='';
    try{await chrome.storage.local.set({[key]:field.checked})}
    catch{field.checked=!field.checked;out.textContent='保存失败，请重试。'}
-   finally{field.disabled=false}
+   finally{field.disabled=false;if(key==='hideTimer'||key==='liveQuestionTime')syncClock()}
   };
  }
+ syncClock();
 }
 setupPage();
 async function setupReading(){

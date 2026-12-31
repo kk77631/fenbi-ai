@@ -1,3 +1,5 @@
+fenbi-question-time{position:fixed;right:16px;top:72px;z-index:2147483500;pointer-events:none;user-select:none;color:#12665b;background:#eefaf6;border:1px solid #b9ded3;border-radius:8px;padding:5px 10px;font:600 14px/20px "Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+@media print{fenbi-question-time{display:none}}
 /* The native time is a bare text node. Keep its updates and click targets intact. */
 .fs-exercise .header-left app-timer .timer-container {
   color-scheme: only light !important;

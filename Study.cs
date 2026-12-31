@@ -313,9 +313,12 @@ choices 的 A 只是格式示例，严格按 options 中每个字母各返回一
   static IEnumerable<string> Folders(){
    foreach(string dir in Directory.GetDirectories(root))if(ValidId(Path.GetFileName(dir))&&Plain(dir))yield return dir;
   }
+  static bool AnswerFile(string name){
+   return Match(name,@"[1-9][0-9]{0,5}-[a-f0-9]{32}\.bin");
+  }
   static IEnumerable<string> Answers(string dir){
    foreach(string file in Directory.GetFiles(dir,"*.bin"))
-    if(Match(Path.GetFileName(file),@"[1-9][0-9]{0,5}-[a-f0-9]{32}\.bin")&&Plain(file))yield return file;
+    if(AnswerFile(Path.GetFileName(file))&&Plain(file))yield return file;
   }
   static Map Header(string dir){
    try{return Load(Path.Combine(dir,"paper.bin"))??new Map();}
@@ -342,26 +345,30 @@ choices 的 A 只是格式示例，严格按 options 中每个字母各返回一
    var entries=new Map();
    foreach(string dir in Folders()){
     string folderId=Path.GetFileName(dir);
-    string path=Path.Combine(dir,"paper.bin");
-    long size=File.Exists(path)&&Plain(path)?new FileInfo(path).Length:0;
-    bool hasHeader=size!=0;
-    int count=0;DateTime last=DateTime.MinValue;
-    foreach(string file in Answers(dir)){
-     var info=new FileInfo(file);size+=info.Length;count++;
-     if(info.LastWriteTimeUtc>last)last=info.LastWriteTimeUtc;
-     if(folderId==currentId){
-      string[] parts=Path.GetFileNameWithoutExtension(file).Split('-');
-      entries[parts[0]]=parts[1];
+    long size=0;int count=0;
+    DateTime last=DateTime.MinValue;
+    bool hasHeader=false,hasReview=false;
+    foreach(FileInfo item in new DirectoryInfo(dir).EnumerateFiles("*.bin")){
+     if(item.Attributes.HasFlag(FileAttributes.ReparsePoint))continue;
+     if(item.Name=="paper.bin"){
+      size+=item.Length;hasHeader=item.Length>0;continue;
      }
+     if(item.Name=="review.bin")hasReview=true;
+     else{
+      if(!AnswerFile(item.Name))continue;
+      count++;
+      if(folderId==currentId){
+       int dash=item.Name.IndexOf('-');
+       entries[item.Name.Substring(0,dash)]=item.Name.Substring(dash+1,32);
+      }
+     }
+     size+=item.Length;
+     if(last<item.LastWriteTimeUtc)last=item.LastWriteTimeUtc;
     }
-    var review=new FileInfo(Path.Combine(dir,"review.bin"));
-    bool hasReview=review.Exists&&Plain(review.FullName);
-    if(hasReview){size+=review.Length;if(review.LastWriteTimeUtc>last)last=review.LastWriteTimeUtc;}
     if(size==0)continue;
     total+=size;paperCount++;
     if(settings)continue;
-    Map meta=Header(dir);
-    all.Add(new Map{{"id",folderId},{"hasHeader",hasHeader},{"title",Get(meta,"title")},{"url",Get(meta,"url")},
+    all.Add(new Map{{"id",folderId},{"hasHeader",hasHeader},
       {"hasReview",hasReview},{"count",count},{"bytes",size},{"updated",last.ToString("o")}});
    }
    if(settings){
@@ -378,6 +385,11 @@ choices 的 A 只是格式示例，严格按 options 中每个字母各返回一
    // Keep each native messaging response below Edge's 1 MiB limit.
    offset=Math.Min(offset,all.Count);
    var part=all.GetRange(offset,Math.Min(64,all.Count-offset));
+   // Page before decryption (zyanchan, PR #6). Current-paper entries still cover every page.
+   foreach(Map row in part){
+    var header=Header(Path.Combine(root,(string)row["id"]));
+    row["title"]=Get(header,"title");row["url"]=Get(header,"url");
+   }
    return new {papers=part,total=all.Count,bytes=total,currentId,entries};
   }
   static object ChangePaper(Map m,bool rename){
@@ -771,9 +783,18 @@ choices 的 A 只是格式示例，严格按 options 中每个字母各返回一
   request.Content=new System.Net.Http.ByteArrayContent(body);
   request.Content.Headers.ContentType=new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
   try{
-   using(var response=client.Send(request)){
+   using(var deadline=new System.Threading.CancellationTokenSource(client.Timeout))
+   using(var response=client.Send(request,System.Net.Http.HttpCompletionOption.ResponseHeadersRead,deadline.Token)){
     if(response.StatusCode!=HttpStatusCode.OK)return Fail(RequestError((int)response.StatusCode,WebExceptionStatus.ProtocolError));
-    return ReadModelReply(response.Content.ReadAsStringAsync().GetAwaiter().GetResult(),m,id,resp,follow,testing);
+    var type=response.Content.Headers.ContentType;
+    var charset=type==null?null:type.CharSet;
+    Encoding encoding=Encoding.UTF8;
+    if(!String.IsNullOrWhiteSpace(charset)){
+     try{encoding=Encoding.GetEncoding(charset.Trim('"'));}
+     catch(ArgumentException){return Fail("模型响应编码不受支持。");}
+    }
+    using(var reader=new StreamReader(response.Content.ReadAsStream(deadline.Token),encoding))
+     return ModelBody(reader,m,id,resp,follow,testing,deadline.Token);
    }
   }catch(OperationCanceledException){return Fail(RequestError(0,WebExceptionStatus.Timeout));}
    catch(System.Net.Http.HttpRequestException){return Fail(RequestError(0,WebExceptionStatus.ConnectFailure));}
@@ -787,9 +808,26 @@ choices 的 A 只是格式示例，严格按 options 中每个字母各返回一
  using(var w=req.GetRequestStream())w.Write(body,0,body.Length);
  using(var r=(HttpWebResponse)req.GetResponse())using(var reader=new StreamReader(r.GetResponseStream(),Encoding.UTF8)){
  if(r.StatusCode!=HttpStatusCode.OK)return Fail("服务未返回成功结果，请检查完整地址。");
- return ReadModelReply(reader.ReadToEnd(),m,id,resp,follow,testing);
+ return ModelBody(reader,m,id,resp,follow,testing,System.Threading.CancellationToken.None);
  }
 #endif
+ }
+ // Response limit suggested by zyanchan (fenbi-ai #7). Apply the JSON limit while reading.
+ static object ModelBody(TextReader input,Map m,string id,bool resp,bool follow,bool testing,System.Threading.CancellationToken token){
+  var body=new StringBuilder();
+  char[] chunk=new char[4096];
+  while(true){
+   int available=json.MaxJsonLength-body.Length;
+   int take=Math.Min(chunk.Length,available+1);
+#if MAC_HOST
+   int n=input.ReadAsync(chunk.AsMemory(0,take),token).GetAwaiter().GetResult();
+#else
+   int n=input.Read(chunk,0,take);
+#endif
+   if(n==0)return ReadModelReply(body.ToString(),m,id,resp,follow,testing);
+   if(n>available)return Fail("模型响应过大，请缩短输出后重试。");
+   body.Append(chunk,0,n);
+  }
  }
  static Map JsonMap(string value){
   try{return json.DeserializeObject(value) as Map;}
