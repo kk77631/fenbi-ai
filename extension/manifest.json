@@ -40,6 +40,7 @@
       "all_frames": true,
       "js": [
         "timing.js",
+        "question-clock.js",
         "cache.js",
         "toolbox.js",
         "annotations.js",

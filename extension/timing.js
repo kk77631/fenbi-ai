@@ -15,7 +15,26 @@ const studyTiming=(()=>{
   const label=name.replace(/\s/g,'').toLowerCase();
   return settings.rules.find(r=>words(r.names).some(word=>label.includes(word.toLowerCase())))?.seconds??settings.fallback;
  }
- return {words,normalize,limit,defaults:normalize(),async load(){return normalize((await chrome.storage.local.get('studySeconds')).studySeconds)}};
+ const isLate=(row,target)=>['正确','错误'].includes(row.result)&&Number.isFinite(row.t)&&row.t>target;
+ function describe(row,category,settings){
+  const target=limit(settings,category);
+  const recorded=Number.isFinite(row.t)&&row.t>=0;
+  const answered=['正确','错误'].includes(row.result);
+  const excess=recorded&&answered?Math.max(0,row.t-target):null;
+  const seconds=recorded?row.t+'秒':'—';
+  const title=[category+' · 第 '+row.n+' 题 · '+row.result,'难度：'+row.level,'答题时间：'+seconds,
+   '目标用时：'+target+'秒','超出时间：'+(excess==null?'—':excess+'秒')].join('\n');
+  return {seconds,title,late:isLate(row,target)};
+ }
+ function selectRows(rows,order,wrongLate,late){
+  const selected=rows.filter(r=>!wrongLate||r.result==='错误'&&late.has(r));
+  if(order==='asc'||order==='desc')selected.sort((a,b)=>{
+   if((a.t==null)!==(b.t==null))return a.t==null?1:-1;
+   return (order==='asc'?a.t-b.t:b.t-a.t)||a.n-b.n;
+  });
+  return selected;
+ }
+ return {words,normalize,limit,isLate,describe,selectRows,defaults:normalize(),async load(){return normalize((await chrome.storage.local.get('studySeconds')).studySeconds)}};
 })();
 const studyDifficulty=(()=>{
  const defaults={medium:45,easy:75};

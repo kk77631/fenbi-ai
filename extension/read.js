@@ -76,7 +76,17 @@ ${modelBadgeCSS}
 [hidden]{display:none!important}nav,.panel{pointer-events:auto;border:1px solid #d7e5ea;border-radius:13px;background:white;box-shadow:0 5px 22px #19384621;padding:6px}
 nav{display:flex;flex-direction:column;max-height:76vh;gap:7px}nav>button{font-size:13px;padding:5px 0;line-height:1.4;overflow-wrap:anywhere;white-space:pre-line}
 .chart{overflow:auto;scrollbar-width:none;overscroll-behavior:contain;display:grid;gap:5px}
-.chart button{position:relative;width:var(--number-width);height:32px;border:1px solid #d5dfe3;border-radius:8px;padding:0 5px;color:#466170;background:#eff2f5;font:600 14px/22px 'Segoe UI',sans-serif;font-variant-numeric:tabular-nums}
+.chart button{position:relative;width:var(--number-width);height:46px;border:1px solid #d5dfe3;border-radius:8px;padding:0 5px;color:#466170;background:#eff2f5;font:600 14px/22px 'Segoe UI',sans-serif;font-variant-numeric:tabular-nums}
+.chart button{display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:19px}
+.chart .seconds{font:500 11px/16px "Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
+.chart .slow .seconds{color:#ae4b00;background:#fff3db;border-radius:4px;font-weight:700}
+nav .chart{grid-auto-rows:max-content}
+nav .seconds[data-long]{font-size:9px}
+.reviewTools{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;padding:10px 3px;font-size:13px}
+.reviewTools select{font:inherit;color:#18554f;background:white;border:1px solid #bbd5d0;border-radius:7px;padding:5px}
+.reviewTools label{display:flex;align-items:center;gap:5px;cursor:pointer}
+.reviewTools input{accent-color:#08756b}
+.reviewTools span{margin-left:auto;color:#526d69}
 .chart [data-result="正确"]{color:#12634c;background:#e5f5ee;border-color:#c7e4d8}
 .chart [data-result="错误"]{color:#ab4139;background:#ffefea;border-color:#f4cec4}
 .chart [data-result="未答"]{border-style:dashed;background:white}
@@ -2018,18 +2028,24 @@ let report,targets=studyTiming.defaults;
 let difficulty=studyDifficulty.defaults,difficultyChanged=false;
 function applyDifficulty(value){
  difficulty=value;
+ if(report)markTimes(report.rows,report.categories,report.buttons);
  report?.refreshReview?.();
 }
 studyDifficulty.load().then(value=>{if(!difficultyChanged)applyDifficulty(value)}).catch(()=>{});
 const timed=r=>r.t!=null&&(r.result==='正确'||r.result==='错误');
-const overtime=(r,categories)=>timed(r)&&r.t>studyTiming.limit(targets,categories.get(r.c));
+const overtime=(r,categories)=>studyTiming.isLate(r,studyTiming.limit(targets,categories.get(r.c)));
+function annotateTime(b,r,category){
+ const info=studyTiming.describe({...r,level:studyDifficulty.level(r.rate,difficulty)},category,targets);
+ const text=b.querySelector('.seconds')||add(b,'span','','seconds');
+ if(text.textContent!==info.seconds)text.textContent=info.seconds;
+ text.toggleAttribute('data-long',info.seconds.length>=5);
+ b.classList.toggle('slow',info.late);
+ b.title=info.title;
+ b.setAttribute('aria-label',info.title.replaceAll('\n','，'));
+}
 function markTime(r,categories,buttons,local=false){
   const over=overtime(r,categories),b=buttons?.get(r.n);
-  if(b){
-   b.classList.toggle('slow',over);
-   const label=`第 ${r.n} 题，${r.result}${over?'，超时':''}`;
-   if(b.getAttribute('aria-label')!==label)b.setAttribute('aria-label',label);
-  }
+  if(b)annotateTime(b,r,categories.get(r.c));
   if(!over&&!local)return;
   const item=r.c.querySelector('app-solution-overall .answer-time')?.closest('.overall-item');
   item?.toggleAttribute('data-fs-lite-overtime',over);
@@ -2083,8 +2099,7 @@ function drawReview(details,view,rows,blocks,exam){
    index.set(r.n,b);
    if(view.selected===r.n)b.setAttribute('aria-current','true');
    b.toggleAttribute('data-analyzed',!!mounted.get(r.c)?.done());
-   b.classList.toggle('slow',late.has(r));
-   b.setAttribute('aria-label',`第 ${r.n} 题，${r.result}，${levelOf(r)}，${duration(r.t)}${late.has(r)?'，超时':''}`);
+   annotateTime(b,r,view.categories.get(r.c));
   }
  }
  const group=add(overview,'section','','difficultyList');group.id='difficulty-questions';
@@ -2115,9 +2130,20 @@ function drawReview(details,view,rows,blocks,exam){
  }
  expand(view.activeLevel);
  view.insights.mount(details);
+ const tools=add(details,'div','','reviewTools');
+ const select=add(tools,'select');select.setAttribute('aria-label','题目排序');
+ for(const [value,label] of [['original','原题顺序'],['desc','用时从长到短'],['asc','用时从短到长']]){
+  add(select,'option',label).value=value;
+ }
+ select.value=view.order||'original';
+ const label=add(tools,'label'),check=add(label,'input');check.type='checkbox';check.checked=!!view.wrongLate;
+ add(label,'span','只看答错且超时');
+ const counter=add(tools,'span');
  const numbers=add(details,'div','','numbers');
+ const grouped=add(numbers,'div'),sorted=add(numbers,'div');
+ const charts=[];
  for(const {name,items,right,seconds,mean} of blocks){
-  const area=add(numbers,'section','','major'),head=add(area,'header');
+  const area=add(grouped,'section','','major'),head=add(area,'header');
   add(head,'b',name);
   const recorded=standalone()?items.filter(r=>r.result!=='未知').length:items.length;
   add(head,'strong',recorded?`${right}/${recorded} · ${pct(right,recorded)}`:`${items.length} 题`);
@@ -2128,7 +2154,25 @@ function drawReview(details,view,rows,blocks,exam){
   if(over)add(times,'span',`超时 ${over} 题`,'late');
   view.insights.mountModule(area,name);
   const buttons=add(area,'div','','chart');buttons.setAttribute('aria-label',name);
-  fillNumbers(buttons,items,view.reviewButtons);
+  charts.push({buttons,items});
+ }
+ select.onchange=check.onchange=renderNumbers;
+ renderNumbers();
+ function renderNumbers(){
+  sorted.replaceChildren();view.reviewButtons.clear();
+  view.order=select.value;view.wrongLate=check.checked;
+  const items=studyTiming.selectRows(rows,view.order,view.wrongLate,late);
+  counter.textContent='显示 '+items.length+' / '+rows.length+' 题';
+  const flat=view.order!=='original'||view.wrongLate;
+  grouped.hidden=flat;sorted.hidden=!flat;
+  if(flat){
+   for(const chart of charts)chart.buttons.replaceChildren();
+   if(!items.length){add(sorted,'p','没有答错且超时的题目。');return}
+   const buttons=add(sorted,'div','','chart');buttons.setAttribute('aria-label','全部题型');
+   fillNumbers(buttons,items,view.reviewButtons);
+  }else for(const chart of charts){
+   chart.buttons.replaceChildren();fillNumbers(chart.buttons,chart.items,view.reviewButtons);
+  }
  }
 }
 function modelControls(view,tools,heading,close){

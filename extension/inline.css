@@ -21,4 +21,7 @@ app-solution-overall [data-fs-lite-overtime] .answer-time::after{content:'超时
    clicking every solution. Its original state takes over on the first click. */
 .ti-container .result-common-container[data-fs-lite-fold]>.toggle-btn:not(.toggle-btn-active){rotate:180deg}
 
+fenbi-study-clock{position:fixed;top:72px;right:12px;z-index:2147483590;pointer-events:none;user-select:none;font:600 14px/22px "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;color:#10665c;background:#effbf7;border:1px solid #b7ddd3;border-radius:9px;padding:4px 11px;box-shadow:0 2px 8px #12373412}
+fenbi-study-clock[data-paused]{color:#485668;background:#eef2f6;border-color:#c6cfdb}
+@media print{fenbi-study-clock{display:none!important}}
 [data-fs-lite-module-hidden]{display:none!important}
