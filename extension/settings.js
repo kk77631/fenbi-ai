@@ -231,6 +231,7 @@ async function setupModels(){
  function request(extra=parameters()){
   let u;try{u=new URL(url.value)}catch{throw Error('请填写有效的 API 地址。')}
   if(u.username||u.password||u.hash||!['https:','http:'].includes(u.protocol))throw Error('请使用 HTTP 或 HTTPS 地址，地址中不能包含账户信息或片段。');
+  if(u.protocol==='http:'&&!['localhost','[::1]'].includes(u.hostname)&&!/^127\.\d+\.\d+\.\d+$/.test(u.hostname))throw Error('远程模型接口须使用 HTTPS。');
   if([...u.searchParams.keys()].some(k=>/^(key|api[_-]?key|access_token|token|authorization)$/i.test(k)))throw Error('请将密钥放在 API Key 输入框中。');
   const path=u.pathname.replace(/\/+$/,''),base=/\/v1$/i.test(path)||(!path&&u.hostname==='api.deepseek.com');
   const tool=extra.tools?.[0].type,needsResponses=!!tool&&tool!=='deepseek_web_search';

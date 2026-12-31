@@ -59,7 +59,7 @@
 ## 使用
 
 - 粉笔课堂和课前预习交卷后，进入解析页即可使用「AI 分析」和「批量分析」。从题库搜索结果打开单题也能直接使用，无需从训练历史重新打开。显示入口不会自动请求模型。
-- 支持 HTTP 和 HTTPS。HTTP 会明文传输密钥和题目，请优先使用 HTTPS。切换协议需新建接口或清除原配置后重新填写密钥。
+- 远程模型接口（含局域网）须使用 HTTPS。仅本机回环地址（localhost、127.0.0.0/8、[::1]）可用 HTTP。已有远程 HTTP 配置仍可查看或清除，无法继续请求。切换协议需新建接口或清除原配置后重新填写密钥。
 - DeepSeek 官方接口可直接填写 `https://api.deepseek.com`。模型 ID 单独填写，其他选填参数放在「自定义参数 · JSON」中，密钥只填在 API Key 栏。
 - 勾选「联网搜索」会在自定义 JSON 中加入 `tools`，取消勾选只移除该项。也可直接编辑 JSON，勾选状态同步更新。DeepSeek Flash 使用 `{"tools":[{"type":"deepseek_web_search"}]}`，支持 Responses 搜索的模型可填 `{"tools":[{"type":"web_search"}]}`。旧接口保留原来的联网偏好。
 - 自动识别基础地址时，`web_search` 和 `web_search_preview` 使用 `/responses`，DeepSeek 的 `deepseek_web_search` 默认使用 `/chat/completions`，也可手动选择 Responses。生成本地演示时不搜索。

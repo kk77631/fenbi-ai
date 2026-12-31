@@ -129,7 +129,7 @@ main>:is(#cache,#notes)[open]>summary{padding-block:18px 16px}
 <form id="modelForm" hidden autocomplete="off">
 <label for="profileName">接口名称</label><input id="profileName" required maxlength="40" placeholder="例如 日常精读">
 <label for="endpoint">API 地址</label><input id="endpoint" aria-describedby="httpWarning" type="url" required spellcheck="false" placeholder="https://example.com/v1">
-<small id="httpWarning" role="status" hidden>HTTP 不加密传输，API Key、题目和对话可能被截获或篡改。建议使用 HTTPS。</small>
+<small id="httpWarning" role="status" hidden>HTTP 仅限本机回环地址。远程接口（含局域网）须使用 HTTPS。</small>
 <small>可填完整请求地址、以 /v1 结尾的基础地址或 DeepSeek 官方根地址。</small>
 <div class="grid"><label>接口格式<select id="format"><option value="auto">自动识别</option><option value="chat">Chat Completions</option><option value="responses">Responses</option></select></label>
 <label>模型 ID<input id="model" required maxlength="150" spellcheck="false" placeholder="填写模型名称"></label></div>
