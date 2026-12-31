@@ -313,9 +313,10 @@ choices 的 A 只是格式示例，严格按 options 中每个字母各返回一
   static IEnumerable<string> Folders(){
    foreach(string dir in Directory.GetDirectories(root))if(ValidId(Path.GetFileName(dir))&&Plain(dir))yield return dir;
   }
+  static bool IsAnswer(string name){return Match(name,@"[1-9][0-9]{0,5}-[a-f0-9]{32}\.bin");}
   static IEnumerable<string> Answers(string dir){
    foreach(string file in Directory.GetFiles(dir,"*.bin"))
-    if(Match(Path.GetFileName(file),@"[1-9][0-9]{0,5}-[a-f0-9]{32}\.bin")&&Plain(file))yield return file;
+    if(IsAnswer(Path.GetFileName(file))&&Plain(file))yield return file;
   }
   static Map Header(string dir){
    try{return Load(Path.Combine(dir,"paper.bin"))??new Map();}
@@ -342,26 +343,32 @@ choices 的 A 只是格式示例，严格按 options 中每个字母各返回一
    var entries=new Map();
    foreach(string dir in Folders()){
     string folderId=Path.GetFileName(dir);
-    string path=Path.Combine(dir,"paper.bin");
-    long size=File.Exists(path)&&Plain(path)?new FileInfo(path).Length:0;
-    bool hasHeader=size!=0;
+    long size=0;
+    bool hasHeader=false,hasReview=false;
     int count=0;DateTime last=DateTime.MinValue;
-    foreach(string file in Answers(dir)){
-     var info=new FileInfo(file);size+=info.Length;count++;
+    // Directory enumeration already supplies attributes, size and timestamps.
+    foreach(var info in new DirectoryInfo(dir).EnumerateFiles("*.bin")){
+     if((info.Attributes&FileAttributes.ReparsePoint)!=0)continue;
+     if(info.Name.Equals("paper.bin",StringComparison.OrdinalIgnoreCase)){
+      hasHeader=info.Length!=0;size+=info.Length;continue;
+     }
+     if(info.Name.Equals("review.bin",StringComparison.OrdinalIgnoreCase)){
+      hasReview=true;size+=info.Length;
+      if(info.LastWriteTimeUtc>last)last=info.LastWriteTimeUtc;
+      continue;
+     }
+     if(!IsAnswer(info.Name))continue;
+     size+=info.Length;count++;
      if(info.LastWriteTimeUtc>last)last=info.LastWriteTimeUtc;
      if(folderId==currentId){
-      string[] parts=Path.GetFileNameWithoutExtension(file).Split('-');
+      string[] parts=Path.GetFileNameWithoutExtension(info.Name).Split('-');
       entries[parts[0]]=parts[1];
      }
     }
-    var review=new FileInfo(Path.Combine(dir,"review.bin"));
-    bool hasReview=review.Exists&&Plain(review.FullName);
-    if(hasReview){size+=review.Length;if(review.LastWriteTimeUtc>last)last=review.LastWriteTimeUtc;}
     if(size==0)continue;
     total+=size;paperCount++;
     if(settings)continue;
-    Map meta=Header(dir);
-    all.Add(new Map{{"id",folderId},{"hasHeader",hasHeader},{"title",Get(meta,"title")},{"url",Get(meta,"url")},
+    all.Add(new Map{{"id",folderId},{"hasHeader",hasHeader},
       {"hasReview",hasReview},{"count",count},{"bytes",size},{"updated",last.ToString("o")}});
    }
    if(settings){
@@ -378,6 +385,12 @@ choices 的 A 只是格式示例，严格按 options 中每个字母各返回一
    // Keep each native messaging response below Edge's 1 MiB limit.
    offset=Math.Min(offset,all.Count);
    var part=all.GetRange(offset,Math.Min(64,all.Count-offset));
+   // Ordering only depends on file metadata. Decrypt just the requested page.
+   foreach(var paper in part){
+    Map meta=Header(Path.Combine(root,Get(paper,"id")));
+    paper["title"]=Get(meta,"title");
+    paper["url"]=Get(meta,"url");
+   }
    return new {papers=part,total=all.Count,bytes=total,currentId,entries};
   }
   static object ChangePaper(Map m,bool rename){
